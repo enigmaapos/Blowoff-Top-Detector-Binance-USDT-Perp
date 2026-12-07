@@ -536,6 +536,8 @@
   .controlDashboard{padding:11px}
   .controlSection{padding:12px;margin-top:12px !important}
   .controlSection::before{top:11px;bottom:11px}
+  .filtersZone .controlGrid.three{grid-template-columns:1fr}
+  .filtersZone .controlItem select{min-height:40px;font-size:13px}
 }
 </style>
 
@@ -634,6 +636,11 @@ table{min-width:0!important;width:100%}.tableScroll{width:100%;overflow-x:auto;-
 .binanceChartStatus{margin-top:6px;font-size:10px;color:var(--muted,#9fb3cc);min-height:14px}
 .binanceChartEmpty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted,#9fb3cc);font-size:12px;padding:20px;text-align:center}
 @media(max-width:760px){.binanceChartCanvasWrap{height:clamp(300px,82vw,390px);min-height:280px}.binanceChartPanel{padding:8px}.binanceChartTitle{font-size:13px}}
+/* Dedicated left rail for Resistance / Support / Buying / Selling chart labels. */
+.binanceChartCanvasWrap{overflow:hidden}
+@media(max-width:600px){
+  .binanceChartCanvasWrap{height:clamp(310px,88vw,410px);min-height:300px}
+}
 
 </style>
 <!-- v18: Structure Label Filter mirrors the exact 4H chart label, including BEARISH RISK / BULLISH SUPPORT -->
@@ -1086,6 +1093,163 @@ body.authLocked{overflow:hidden}
             <option value="NO_CLEAR_EDGE">⚪ No Clear Edge</option>
           </select>
           <div class="dashboardHint">Filters by the exact authoritative Trader Decision state produced by the Final Decision Engine. 4H/1H = context; 15m = execution.</div>
+        </div>
+      </div>
+
+      <div class="controlSectionTitle" style="margin-top:16px">
+        <span>🧪</span> 7 · Complete Signal & Market Filters
+      </div>
+      <div class="dashboardHint" style="margin:0 0 10px">
+        These filters use the scanner's existing result data. They are local filters: changing them does not trigger a new Binance scan. Multiple active filters use AND logic.
+      </div>
+      <div class="controlGrid three">
+        <div class="controlItem">
+          <label class="controlLabel">🧭 Trader Bias</label>
+          <select id="biasFilter">
+            <option value="ALL">All Trader Bias States</option>
+            <option value="BULLISH">🟢 Bullish / Controlled</option>
+            <option value="MILD_BULLISH">🟢 Mild Bullish</option>
+            <option value="NEUTRAL">⚪ Neutral / Contextual</option>
+            <option value="RECOVERY">🟣 Recovery Watch</option>
+            <option value="BEARISH_CAUTIOUS">🟠 Bearish / Cautious</option>
+            <option value="BEARISH_RISK">🔴 Bearish Risk</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">💰 Funding Rate</label>
+          <select id="fundingFilter">
+            <option value="ALL">All Funding Rates</option>
+            <option value="POSITIVE">🟢 Positive Funding</option>
+            <option value="NEGATIVE">🔴 Negative Funding</option>
+            <option value="NEUTRAL">⚪ Neutral Funding (0)</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">🧩 Accumulation → Double-Top</label>
+          <select id="accumDoubleTopFilter">
+            <option value="ALL">All Accumulation / Reversal States</option>
+            <option value="DETECTED">Any Detected Formation</option>
+            <option value="FORMING">🟢 Formation Developing</option>
+            <option value="DOUBLE_TOP">🟡 Double Top Detected</option>
+            <option value="BREAKOUT">🟠 Neckline Breakout</option>
+            <option value="RETEST">🔴 Neckline Retest</option>
+            <option value="REVERSAL_CONFIRMED">🔴 Reversal Confirmed</option>
+            <option value="NONE">⚪ No Formation</option>
+            <option value="ERROR">⚪ Detector Error</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">⚠️ Market Exhaustion</label>
+          <select id="marketExhaustionFilter">
+            <option value="ALL">All Exhaustion States</option>
+            <option value="DEVELOPING">🟡 Developing (25–44)</option>
+            <option value="STRONG">🟠 Strong (45–69)</option>
+            <option value="EXTREME">🔴 Extreme (70+)</option>
+            <option value="MOMENTUM">Momentum Exhaustion</option>
+            <option value="VOLUME">Volume Exhaustion</option>
+            <option value="DISTRIBUTION">Distribution Evidence</option>
+            <option value="BLOWOFF">🔥 Blowoff Evidence</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">🕯️ High-Volume Doji</label>
+          <select id="hvdFilter">
+            <option value="ALL">All HVD States</option>
+            <option value="ANY_55">Any TF Score ≥55</option>
+            <option value="ANY_70">Any TF Score ≥70</option>
+            <option value="ANY_80">Any TF Score ≥80</option>
+            <option value="1D_55">1D Score ≥55</option>
+            <option value="1W_55">1W Score ≥55</option>
+            <option value="1M_55">1M Score ≥55</option>
+            <option value="LATEST_ANY">Latest Doji: Any TF</option>
+            <option value="LATEST_1D">Latest Doji: 1D</option>
+            <option value="LATEST_1W">Latest Doji: 1W</option>
+            <option value="LATEST_1M">Latest Doji: 1M</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">💧 Liquidity Context</label>
+          <select id="liquidityFilter">
+            <option value="ALL">All Liquidity Contexts</option>
+            <option value="REJECTION">🔴 Liquidity Rejection</option>
+            <option value="PENDING">🟡 Outcome Pending</option>
+            <option value="ACCEPTANCE">🟢 Liquidity Acceptance</option>
+            <option value="APPROACHING">🔵 Approaching Liquidity</option>
+            <option value="OTHERS">⚪ Other / Balanced</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">📉 15m RSI Below 50 (1D)</label>
+          <select id="rsi15SessionFilter">
+            <option value="ALL">All 15m RSI Sessions</option>
+            <option value="ANY">At Least 1 Candle Below 50</option>
+            <option value="P25">≥25% of Session Candles</option>
+            <option value="P50">≥50% of Session Candles</option>
+            <option value="P75">≥75% of Session Candles</option>
+          </select>
+          <label class="controlLabel" style="margin-top:8px">Sort 15m RSI Session</label>
+          <select id="rsi15SessionSort">
+            <option value="NONE">No RSI Sort</option>
+            <option value="COUNT_DESC">Highest Below-50 Count</option>
+            <option value="PCT_DESC">Highest Below-50 Percentage</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">📉 4H RSI Below 50 (1W)</label>
+          <select id="rsi4h1wFilter">
+            <option value="ALL">All 4H RSI Sessions</option>
+            <option value="ANY">At Least 1 Candle Below 50</option>
+            <option value="P25">≥25% of Week Candles</option>
+            <option value="P50">≥50% of Week Candles</option>
+            <option value="P75">≥75% of Week Candles</option>
+          </select>
+          <label class="controlLabel" style="margin-top:8px">Sort 4H RSI Session</label>
+          <select id="rsi4h1wSort">
+            <option value="NONE">No RSI Sort</option>
+            <option value="COUNT_DESC">Highest Below-50 Count</option>
+            <option value="PCT_DESC">Highest Below-50 Percentage</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">🌐 8H RSI Below 50 (1M)</label>
+          <select id="rsi8h1mFilter">
+            <option value="ALL">All 8H RSI Sessions</option>
+            <option value="ANY">At Least 1 Candle Below 50</option>
+            <option value="P25">≥25% of Month Candles</option>
+            <option value="P50">≥50% of Month Candles</option>
+            <option value="P75">≥75% of Month Candles</option>
+          </select>
+          <label class="controlLabel" style="margin-top:8px">Sort 8H RSI Session</label>
+          <select id="rsi8h1mSort">
+            <option value="NONE">No RSI Sort</option>
+            <option value="COUNT_DESC">Highest Below-50 Count</option>
+            <option value="PCT_DESC">Highest Below-50 Percentage</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">🧩 SMC Breaker Lifecycle</label>
+          <select id="smcBreakerFilter">
+            <option value="ALL">All SMC Breaker States</option>
+            <option value="ANY_SETUP">Any Valid Setup</option>
+            <option value="WAIT_FOR_RETEST">🟡 Wait for Retest</option>
+            <option value="RETEST_ACTIVE">🟠 Retest Active</option>
+            <option value="CONFIRMED">🟢 Continuation Confirmed</option>
+          </select>
+          <label class="controlLabel" style="margin-top:8px">SMC Direction</label>
+          <select id="smcDirectionFilter">
+            <option value="ALL">All SMC Directions</option>
+            <option value="BULLISH">🟢 Bullish Breaker</option>
+            <option value="BEARISH">🔴 Bearish Breaker</option>
+            <option value="NONE">⚪ No Direction / None</option>
+          </select>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">↕️ Entry Status Sort</label>
+          <select id="entryStatusSort">
+            <option value="NONE">No Entry Status Sort</option>
+            <option value="LONG_DESC">Highest Long Entry Status</option>
+            <option value="SHORT_DESC">Highest Short Entry Status</option>
+          </select>
         </div>
       </div>
     </div>
@@ -6808,6 +6972,9 @@ function resetAllResultFilters(){
   if(legacy&&legacy.type==='checkbox')legacy.checked=false;
   try{localStorage.removeItem('scanner_ema_structure_filter')}catch(_){}
   if(el.sortBy)el.sortBy.value='score';
+  ['entryStatusSort','rsi15SessionSort','rsi4h1wSort','rsi8h1mSort'].forEach(id=>{
+    const x=document.getElementById(id); if(x) x.value='NONE';
+  });
   sortDesc=true;
   if(el.sortDir)el.sortDir.innerText='Desc';
   updateResultFilterStatus();
@@ -7115,6 +7282,7 @@ if (el.emaStructureFilter) {
   }catch(_){ el.emaStructureFilter.value='ALL'; }
   el.emaStructureFilter.addEventListener('change', () => {
     try{ localStorage.setItem('scanner_ema_structure_filter', el.emaStructureFilter.value); }catch(_){}
+    updateResultFilterStatus();
     renderActiveView(true);
   });
 }
@@ -7140,6 +7308,7 @@ if (el.smcBreakerFilter) {
         el.sortBy.value = 'score';
       }
     }
+    updateResultFilterStatus();
     renderActiveView(true);
   });
 }
@@ -9120,7 +9289,7 @@ function chartZoneObjects(r){
     return out;
   }catch(_){ return []; }
 }
-function chartDrawZones(ctx,zones,xFor,yFor,pad,w,minP,maxP){
+function chartDrawZones(ctx,zones,xFor,yFor,pad,w,minP,maxP,allocateLeftLabelY){
   if(!zones?.length) return;
   ctx.save();
   zones.forEach(z=>{
@@ -9132,9 +9301,18 @@ function chartDrawZones(ctx,zones,xFor,yFor,pad,w,minP,maxP){
     ctx.strokeStyle=z.side==='SELL'?'rgba(255,92,108,.30)':'rgba(45,212,191,.28)';
     ctx.setLineDash([3,4]); ctx.lineWidth=1;
     [y1,y2].forEach(y=>{ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(w-pad.right,y);ctx.stroke();});
-    ctx.setLineDash([]); ctx.font='bold 9px sans-serif';ctx.textAlign='left';
-    ctx.fillStyle=z.side==='SELL'?'#ffb0b8':'#9ff4dc';
-    ctx.fillText(z.label,w-pad.right+5,y1+10);
+    ctx.setLineDash([]);
+    const label=String(z.label|| (z.side==='SELL'?'SELLING ZONE':'BUYING ZONE'));
+    const labelY=typeof allocateLeftLabelY==='function'?allocateLeftLabelY(y1+10):Math.max(y1+10,18);
+    ctx.font='bold 9px sans-serif';ctx.textAlign='left';
+    const labelColor=z.side==='SELL'?'#ffb0b8':'#9ff4dc';
+    const labelWidth=Math.min(86,ctx.measureText(label).width+10);
+    ctx.fillStyle='rgba(5,12,22,.92)';
+    ctx.fillRect(4,labelY-10,labelWidth,15);
+    ctx.strokeStyle=z.side==='SELL'?'rgba(255,92,108,.45)':'rgba(45,212,191,.45)';
+    ctx.strokeRect(4,labelY-10,labelWidth,15);
+    ctx.fillStyle=labelColor;
+    ctx.fillText(label,8,labelY,78);
   });
   ctx.restore();
 }
@@ -9211,7 +9389,7 @@ function chartRender(symbol, tf, hostOverride){
   c.width=Math.round(w*dpr); c.height=Math.round(h*dpr); c.style.width=w+'px'; c.style.height=h+'px';
   const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
   ctx.fillStyle='#0d1724';ctx.fillRect(0,0,w,h);
-  const pad={left:8,right:62,top:12,bottom:54}, volH=Math.min(72,h*.20), plotTop=pad.top, plotBottom=h-pad.bottom-volH;
+  const pad={left:96,right:54,top:12,bottom:54}, volH=Math.min(72,h*.20), plotTop=pad.top, plotBottom=h-pad.bottom-volH;
   const opens=candles.map(k=>Number(k[1])), highs=candles.map(k=>Number(k[2])), lows=candles.map(k=>Number(k[3])), closes=candles.map(k=>Number(k[4])), vols=candles.map(k=>Number(k[5]));
   const cw=Math.max(2,(w-pad.left-pad.right)/candles.length*.68);
   let minP=Math.min(...lows), maxP=Math.max(...highs);
@@ -9247,8 +9425,21 @@ function chartRender(symbol, tf, hostOverride){
     ctx.strokeStyle='rgba(255,255,255,.90)';
     chartDrawLine(ctx,emaVisible,xFor,yFor,2.0,[]);
   }
+  // Reserve a label rail on the left. A tiny allocator prevents zone and
+  // support/resistance annotations from painting over one another.
+  const leftLabelYs=[];
+  const allocateLeftLabelY=(desired)=>{
+    let y=Math.max(plotTop+10,Math.min(plotBottom-3,Number(desired)||plotTop+10));
+    for(let tries=0;tries<8 && leftLabelYs.some(v=>Math.abs(v-y)<16);tries++){
+      const down=Math.min(plotBottom-3,y+16);
+      const up=Math.max(plotTop+10,y-16);
+      y=(down!==y)?down:up;
+    }
+    leftLabelYs.push(y);
+    return y;
+  };
   // Buying / selling zones are shown as context bands; they do not confirm an entry.
-  chartDrawZones(ctx,zones,xFor,yFor,pad,w,minP,maxP);
+  chartDrawZones(ctx,zones,xFor,yFor,pad,w,minP,maxP,allocateLeftLabelY);
   // Scanner structural levels
   levels.forEach(l=>{
     if(l.value<minP||l.value>maxP) return;
@@ -9259,7 +9450,15 @@ function chartRender(symbol, tf, hostOverride){
     ctx.strokeStyle=isLiq ? (l.type==='liqAbove'?'rgba(255,217,102,.90)':'rgba(255,92,108,.92)') : (l.type==='support'?'rgba(45,212,191,.72)':'rgba(255,159,67,.72)');
     ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(w-pad.right,y);ctx.stroke();ctx.setLineDash([]);
     ctx.fillStyle=isLiq ? (l.type==='liqAbove'?'#ffe38a':'#ff7b86') : (l.type==='support'?'#9ff4dc':'#ffd0a1');
-    ctx.font='bold 10px sans-serif';ctx.textAlign='left';ctx.fillText(l.name+' '+chartFormatPrice(l.value),w-pad.right+5,y-3);ctx.restore();
+    const levelLabel=`${l.name} ${chartFormatPrice(l.value)}`;
+    ctx.font='bold 9px sans-serif';ctx.textAlign='left';
+    const labelWidth=Math.min(88,ctx.measureText(levelLabel).width+8);
+    const labelY=allocateLeftLabelY(y-3);
+    ctx.fillStyle='rgba(5,12,22,.94)';ctx.fillRect(4,labelY-10,labelWidth,14);
+    ctx.strokeStyle=isLiq?(l.type==='liqAbove'?'rgba(255,217,102,.5)':'rgba(255,92,108,.5)'):(l.type==='support'?'rgba(45,212,191,.5)':'rgba(255,159,67,.5)');
+    ctx.strokeRect(4,labelY-10,labelWidth,14);
+    ctx.fillStyle=isLiq ? (l.type==='liqAbove'?'#ffe38a':'#ff7b86') : (l.type==='support'?'#9ff4dc':'#ffd0a1');
+    ctx.fillText(levelLabel,8,labelY,78);ctx.restore();
   });
   // Plot the latest confirmed market-structure pivots after candles/EMA/SR.
   chartDrawStructure(ctx,structure,xFor,yFor,pad,w);
