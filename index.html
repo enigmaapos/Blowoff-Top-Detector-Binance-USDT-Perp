@@ -698,6 +698,14 @@ body.authLocked{overflow:hidden}
 .finalDecisionAuthority .fdaState{margin-top:3px;font-size:16px;font-weight:950;line-height:1.25}
 .finalDecisionAuthority .fdaSub{margin-top:4px;font-size:10px;line-height:1.4;color:#9fb3cc}
 </style>
+<style id="chart-visible-all-screen-fix">
+/* Binance charts are part of the full coin cards, not compact desktop table rows. */
+#tableView{display:none!important}
+#cardView{display:block!important;width:100%;min-width:0}
+#cardView>.coinCard{display:block!important;width:100%;max-width:100%;min-width:0}
+.binanceChartPanel{width:100%;min-width:0}
+.binanceChartCanvasWrap{width:100%;min-width:0;overflow:hidden}
+</style>
 </head>
 <body class="authLocked">
 <div id="authScreen"><div class="authCard">
@@ -10544,7 +10552,9 @@ function renderResponsiveResults(results, allowFast=false){
   preserveExpandedDetailState();
   preserveHistoricalCompareState();
   const safe = Array.isArray(results) ? results.filter(Boolean) : [];
-  const isMobile = window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
+  // Always use the full coin-card renderer: it contains the Binance chart,
+  // which the compact desktop table renderer does not include.
+  const isMobile = true;
 
   const key = safe.map(r => String(r?.symbol || '').toUpperCase()).join('|');
   const prevKey = window.__renderShapeKey || '';
