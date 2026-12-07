@@ -9153,9 +9153,10 @@ function chartDrawLine(ctx, values, xFor, yFor, lineWidth, dash){
   values.forEach((v,i)=>{ if(v==null||!Number.isFinite(Number(v))) return; const x=xFor(i),y=yFor(Number(v)); if(!started){ctx.moveTo(x,y);started=true}else ctx.lineTo(x,y); });
   if(started) ctx.stroke(); ctx.restore();
 }
-function chartRender(symbol, tf){
+function chartRender(symbol, tf, hostOverride){
   const safeSymbol=String(symbol||'');
-  const host=[...document.querySelectorAll('.binanceChartPanel[data-symbol]')].find(h=>String(h.dataset.symbol||'').toUpperCase()===safeSymbol.toUpperCase());
+  // Callers that already hold the chart host avoid scanning every chart card.
+  const host=hostOverride || Array.from(document.querySelectorAll('.binanceChartPanel[data-symbol]')).find(h=>String(h.dataset.symbol||'').toUpperCase()===safeSymbol.toUpperCase());
   if(!host) return;
   const status=host.querySelector('.binanceChartStatus');
   try{
@@ -9172,6 +9173,8 @@ function chartRender(symbol, tf){
   // so 15m price action is not horizontally compressed.
   const visibleCount = tf==='1m' ? 180 : tf==='15m' ? 120 : tf==='1h' ? 160 : tf==='4h' ? 180 : 100;
   const candles=chartVisibleKlinesFor(r,tf);
+  const levels=chartLevelCandidates(r,tf,candles);
+  const zones=chartZoneObjects(r);
   host.dataset.tf=tf;
   host.querySelectorAll('.binanceTfBtn').forEach(b=>b.classList.toggle('active',b.dataset.tf===tf));
   if(!candles.length){ canvas.style.display='none'; wrap.innerHTML='<div class="binanceChartEmpty">No Binance candle data is available for this timeframe yet.</div>'; return; }
@@ -9180,13 +9183,20 @@ function chartRender(symbol, tf){
   const c=wrap.querySelector('canvas');
   const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));
   const rect=wrap.getBoundingClientRect(); const w=Math.max(300,rect.width), h=Math.max(240,rect.height);
+  // Skip expensive canvas work when candles, timeframe, overlays and dimensions
+  // are unchanged. This is common during timer ticks and non-price UI updates.
+  const firstCandle=candles[0], tailCandle=candles[candles.length-1];
+  const overlayKey=JSON.stringify([levels,zones,r.ema200_15,r.ema20015,r.ema200_15m,r.closeNow,r.correctionGuide?.ema200_15]);
+  const renderKey=[tf,Math.round(w),Math.round(h),dpr,candles.length,firstCandle?.[0],tailCandle?.[0],tailCandle?.[1],tailCandle?.[2],tailCandle?.[3],tailCandle?.[4],tailCandle?.[5],overlayKey].join('|');
+  if(host.dataset.chartRenderKey===renderKey && c.width===Math.round(w*dpr) && c.height===Math.round(h*dpr)) return;
+  host.dataset.chartRenderKey=renderKey;
   c.width=Math.round(w*dpr); c.height=Math.round(h*dpr); c.style.width=w+'px'; c.style.height=h+'px';
   const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
   ctx.fillStyle='#0d1724';ctx.fillRect(0,0,w,h);
   const pad={left:8,right:62,top:12,bottom:54}, volH=Math.min(72,h*.20), plotTop=pad.top, plotBottom=h-pad.bottom-volH;
   const opens=candles.map(k=>Number(k[1])), highs=candles.map(k=>Number(k[2])), lows=candles.map(k=>Number(k[3])), closes=candles.map(k=>Number(k[4])), vols=candles.map(k=>Number(k[5]));
   const cw=Math.max(2,(w-pad.left-pad.right)/candles.length*.68);
-  let minP=Math.min(...lows), maxP=Math.max(...highs); const levels=chartLevelCandidates(r,tf,candles);
+  let minP=Math.min(...lows), maxP=Math.max(...highs);
   levels.forEach(l=>{if(l.value>=minP*.985&&l.value<=maxP*1.015){minP=Math.min(minP,l.value);maxP=Math.max(maxP,l.value);}});
   const range=Math.max(maxP-minP,maxP*.0001); minP-=range*.05; maxP+=range*.05;
   const xFor=i=>pad.left+(w-pad.left-pad.right)*(i+.5)/candles.length;
@@ -9207,7 +9217,6 @@ function chartRender(symbol, tf){
   // This is independent of S/R, so a bearish structure can be shown before
   // the 15m EMA200 correction-confirmation rule is triggered.
   const structure=chartStructurePivots(candles);
-  const zones=chartZoneObjects(r);
   // Candles
   candles.forEach((k,i)=>{
     const x=xFor(i), o=opens[i], hi=highs[i], lo=lows[i], cl=closes[i], up=cl>=o;
@@ -9257,28 +9266,34 @@ function bindBinanceCharts(){
       host.dataset.bound='1';
       host.addEventListener('click',ev=>{
         const btn=ev.target.closest('.binanceTfBtn');
-        if(btn){ ev.preventDefault(); chartRender(host.dataset.symbol,btn.dataset.tf); }
+        if(btn){ ev.preventDefault(); chartRender(host.dataset.symbol,btn.dataset.tf,host); }
         const fit=ev.target.closest('.binanceChartAction[data-action="fit"]');
-        if(fit){ ev.preventDefault(); chartRender(host.dataset.symbol,host.dataset.tf||'4h'); }
+        if(fit){ ev.preventDefault(); host.dataset.chartRenderKey=''; chartRender(host.dataset.symbol,host.dataset.tf||'4h',host); }
       });
     }
-    // The Binance Futures chart is displayed directly below the compact
-    // symbol/score/accumulation/exhaustion/trader-decision area.
-    chartRender(host.dataset.symbol,host.dataset.tf||'4h');
+    // Pass the existing host directly; chartRender avoids a document-wide lookup.
+    chartRender(host.dataset.symbol,host.dataset.tf||'4h',host);
   });
 }
+// One debounced resize owner. The chart render cache skips redraws when the
+// actual canvas dimensions have not changed.
+let binanceChartResizeFrame=0;
 window.addEventListener('resize',()=>{
-  document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>{
-    chartRender(host.dataset.symbol,host.dataset.tf||'4h');
+  if(binanceChartResizeFrame) cancelAnimationFrame(binanceChartResizeFrame);
+  binanceChartResizeFrame=requestAnimationFrame(()=>{
+    binanceChartResizeFrame=0;
+    document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>{
+      chartRender(host.dataset.symbol,host.dataset.tf||'4h',host);
+    });
   });
-});
+},{passive:true});
 document.addEventListener('toggle',ev=>{
   const d=ev.target.closest?.('details.coinDetails'); if(!d||!d.open) return;
-  const host=d.querySelector('.binanceChartPanel[data-symbol]'); if(host) setTimeout(()=>chartRender(host.dataset.symbol,host.dataset.tf||'4h'),30);
+  const host=d.querySelector('.binanceChartPanel[data-symbol]'); if(host) setTimeout(()=>chartRender(host.dataset.symbol,host.dataset.tf||'4h',host),30);
 },true);
 // Chart is outside Detailed Evidence, so resize it independently.
 window.addEventListener('load',()=>{
-  setTimeout(()=>document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>chartRender(host.dataset.symbol,host.dataset.tf||'4h')),60);
+  setTimeout(()=>document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>chartRender(host.dataset.symbol,host.dataset.tf||'4h',host)),60);
 });
 
 function calculateUnifiedMarketCycle(item){
@@ -11788,24 +11803,7 @@ el.sensitivity.addEventListener('input', ()=>{ el.sensVal.innerText = el.sensiti
 
 </script>
 
-<footer class="small">Multi-TF accumulation detector + sensitivity + conditional alerts + long-term AI recommendation + short-term trade guidance. Long-term targets (upside) + safety levels included. Run from a local server to avoid CORS.</footer>
-<script id="anti-flicker-resize-fix">
-(function(){
-  // Resize only live charts. Never rebuild the result DOM on a viewport resize.
-  let timer=0;
-  window.addEventListener('resize',()=>{
-    clearTimeout(timer);
-    timer=setTimeout(()=>{
-      try{
-        document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>{
-          const d=host.closest('details.coinDetails');
-          if(d?.open && typeof chartRender==='function') chartRender(host.dataset.symbol,host.dataset.tf||'4h');
-        });
-      }catch(e){}
-    },120);
-  },{passive:true});
-})();
-</script><style>
+<footer class="small">Multi-TF accumulation detector + sensitivity + conditional alerts + long-term AI recommendation + short-term trade guidance. Long-term targets (upside) + safety levels included. Run from a local server to avoid CORS.</footer><style>
 .professional-read{border:1px solid rgba(127,127,127,.28);border-radius:12px;padding:14px;margin:12px 0;line-height:1.45}
 .professional-read .state{font-weight:800;font-size:1.08em;margin-bottom:6px}
 .professional-read .label{font-weight:700}
