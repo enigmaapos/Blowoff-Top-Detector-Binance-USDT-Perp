@@ -11484,41 +11484,52 @@ window.addEventListener('pagehide',()=>persistActiveScannerLifecycle('pagehide')
 window.addEventListener('beforeunload',()=>persistActiveScannerLifecycle('beforeunload'));
 
 (function restoreActiveModeOnLoad(){
+  // A full page reload is an explicit stop boundary. Never restore a running
+  // scanner, single-symbol watcher, favorites live updater, or catch-up scan.
+  // The user must press Start / Scan again after reloading the page.
   try{
     if(el.prefilter) el.prefilter.value='15';
-    const savedFavView=localStorage.getItem('magmaFavoritesView')==='1';
-    const savedMode=localStorage.getItem('magmaActiveViewMode')||'idle';
-    const bgState=readBackgroundScanState();
-    const savedScanner=bgState.mode || localStorage.getItem('magmaActiveScannerMode') || 'main';
-    activeScannerMode=savedScanner;
-    if(el.scanMode && savedScanner) el.scanMode.value=savedScanner;
 
-    if(savedFavView && favoriteSymbols.size){
-      showFavoritesOnly=true; activeViewMode='favorite'; favoriteViewResults=restoreFavoriteResultSnapshots(); renderActiveView(); updateFavoritesButton(); updateFavoritesLiveStatus(); scheduleFavoritesLiveUpdate(); return;
-    }
-    showFavoritesOnly=false;
-    activeViewMode=savedMode==='single'?'single':(savedMode==='scan'?'scan':'idle');
-    singleViewLocked=activeViewMode==='single';
-    if(activeViewMode==='single'){
-      renderActiveView(); scheduleSingleLiveUpdate();
-    }else if(activeViewMode==='scan'){
-      renderActiveView();
-      marketAutoEnabled=bgState.autoEnabled===true;
-      if(marketAutoEnabled){
-        const last=Number(bgState.lastCompletedAt||0);
-        const next=Number(bgState.nextScanAt||0);
-        if(next && Date.now()<next){
-          marketNextScanAt=next;
-          marketAutoRemainingMs=Math.max(0,next-Date.now());
-          setBackgroundRefreshStatus('waiting',`restored; next ${formatRefreshTime(next)}`);
-        }else{
-          setBackgroundRefreshStatus('catchup','restored session is due');
-        }
-        resumeBackgroundScannerIfNeeded('startup');
-      }
-    }
+    const savedScanner = localStorage.getItem('magmaActiveScannerMode') || 'main';
+    activeScannerMode = savedScanner;
+    if(el.scanMode && savedScanner) el.scanMode.value = savedScanner;
+
+    // Invalidate any persisted background schedule from the previous page.
+    marketAutoEnabled = false;
+    marketNextScanAt = 0;
+    marketAutoRemainingMs = 0;
+    running = false;
+    queue = [];
+    activeViewMode = 'idle';
+    singleViewLocked = false;
+    showFavoritesOnly = false;
+
+    try{
+      localStorage.setItem('magmaActiveViewMode', 'idle');
+      localStorage.setItem('magmaFavoritesView', '0');
+    }catch(storageError){}
+
+    writeBackgroundScanState({
+      autoEnabled:false,
+      nextScanAt:0,
+      remainingMs:0,
+      running:false,
+      lifecycle:'page reload — stopped',
+      lifecycleAt:Date.now()
+    });
+
+    if(autoTimer){ clearTimeout(autoTimer); autoTimer=null; }
+    if(countdownTimer){ clearInterval(countdownTimer); countdownTimer=null; }
+    if(typeof clearSingleLiveTimer === 'function') clearSingleLiveTimer();
+    if(typeof clearFavoritesRefreshTimer === 'function') clearFavoritesRefreshTimer();
+
+    renderActiveView();
     updateFavoritesButton();
-  }catch(e){ console.warn('Could not restore active mode:',e); }
+    if(el.countdown) el.countdown.innerText = 'Scanner stopped — press Scan to start.';
+    if(el.message) el.message.innerText = 'Page reloaded. Scanner is stopped.';
+    setBackgroundRefreshStatus('paused', 'page reload requires manual restart');
+    updateLiveModeUI();
+  }catch(e){ console.warn('Could not initialize stopped scanner state:',e); }
 })();
 
 function commitScannerSurface(surface){
