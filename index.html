@@ -627,13 +627,13 @@ table{min-width:0!important;width:100%}.tableScroll{width:100%;overflow-x:auto;-
 .binanceChartControls{display:flex;gap:5px;flex-wrap:wrap}
 .binanceTfBtn,.binanceChartAction{border:1px solid rgba(159,179,204,.24);background:rgba(255,255,255,.045);color:var(--text,#fff);border-radius:7px;padding:5px 8px;font-size:11px;font-weight:800;cursor:pointer}
 .binanceTfBtn.active{background:rgba(126,220,255,.16);border-color:rgba(126,220,255,.55);color:#dff7ff}
-.binanceChartCanvasWrap{position:relative;width:100%;height:360px;border-radius:9px;overflow:hidden;background:#0d1724;border:1px solid rgba(255,255,255,.06)}
+.binanceChartCanvasWrap{position:relative;width:100%;height:clamp(280px,42vw,420px);min-height:260px;border-radius:9px;overflow:hidden;background:#0d1724;border:1px solid rgba(255,255,255,.06)}
 .binanceChartCanvas{display:block;width:100%;height:100%;touch-action:none}
 .binanceChartLegend{display:flex;gap:8px;flex-wrap:wrap;margin-top:7px;font-size:10px;color:var(--muted,#9fb3cc)}
 .binanceChartLegend span{padding:3px 6px;border-radius:6px;background:rgba(255,255,255,.035)}
 .binanceChartStatus{margin-top:6px;font-size:10px;color:var(--muted,#9fb3cc);min-height:14px}
 .binanceChartEmpty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted,#9fb3cc);font-size:12px;padding:20px;text-align:center}
-@media(max-width:760px){.binanceChartCanvasWrap{height:320px}.binanceChartPanel{padding:8px}.binanceChartTitle{font-size:13px}}
+@media(max-width:760px){.binanceChartCanvasWrap{height:clamp(300px,82vw,390px);min-height:280px}.binanceChartPanel{padding:8px}.binanceChartTitle{font-size:13px}}
 
 </style>
 <!-- v18: Structure Label Filter mirrors the exact 4H chart label, including BEARISH RISK / BULLISH SUPPORT -->
@@ -751,7 +751,7 @@ body.authLocked{overflow:hidden}
         </div>
         <div class="controlItem">
           <label class="controlLabel">Refresh Interval — sec</label>
-          <input id="interval" type="number" value="120" min="10" max="3600"/>
+          <input id="interval" type="number" value="300" min="60" max="3600"/>
           <div class="dashboardHint">Automatic scan interval.</div>
         </div>
         <div class="controlItem">
@@ -2493,7 +2493,7 @@ async function scanAllPerpsForBelow50({minDelay=FULL_SCAN_MIN_DELAY_MS, batchSiz
     persistActiveMode();
     startScan({session}).then(()=>{
       if(session===modeSession && activeViewMode==='scan' && !running){
-        const intervalSec=Math.max(10,Math.min(3600,parseInt(el.interval.value,10)||120));
+        const intervalSec=Math.max(60,Math.min(3600,parseInt(el.interval.value,10)||300));
         marketAutoEnabled=true;
         scheduleUnifiedScannerAutoRefresh(intervalSec*1000,'below50');
       }
@@ -9170,9 +9170,8 @@ function chartRender(symbol, tf, hostOverride){
   const canvas=host.querySelector('.binanceChartCanvas');
   const wrap=host.querySelector('.binanceChartCanvasWrap');
   if(!canvas||!wrap) return;
-  // Give lower timeframes more vertical room so candles, HH/HL/LH/LL and volume remain readable.
-  const compactWidth=window.innerWidth<=760;
-  wrap.style.height = tf==='15m' ? (compactWidth?'400px':'460px') : tf==='1h' ? (compactWidth?'360px':'410px') : tf==='4h' ? (compactWidth?'330px':'360px') : (compactWidth?'310px':'340px');
+  // Responsive height is controlled by CSS so phone/tablet orientation and
+  // split-screen resizing cannot leave a stale fixed-size canvas.
   const fullCandles=chartKlinesFor(r,tf);
   // Keep enough history for indicators, but display fewer lower-timeframe candles
   // so 15m price action is not horizontally compressed.
@@ -9185,37 +9184,14 @@ function chartRender(symbol, tf, hostOverride){
   if(!wrap.querySelector('canvas')){ wrap.innerHTML='<canvas class="binanceChartCanvas"></canvas>'; }
   const c=wrap.querySelector('canvas');
   const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));
-  const rect=wrap.getBoundingClientRect(); const w=Math.max(300,rect.width), h=Math.max(240,rect.height);
-  c.width=Math.round(w*dpr); c.height=Math.round(h*dpr); c.style.width=w+'px'; c.style.height=h+'px';
-  const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
-  ctx.fillStyle='#0d1724';ctx.fillRect(0,0,w,h);
-  const pad={left:8,right:62,top:12,bottom:54}, volH=Math.min(72,h*.20), plotTop=pad.top, plotBottom=h-pad.bottom-volH;
-  const opens=candles.map(k=>Number(k[1])), highs=candles.map(k=>Number(k[2])), lows=candles.map(k=>Number(k[3])), closes=candles.map(k=>Number(k[4])), vols=candles.map(k=>Number(k[5]));
-  const cw=Math.max(2,(w-pad.left-pad.right)/candles.length*.68);
-  let minP=Math.min(...lows), maxP=Math.max(...highs); const levels=chartLevelCandidates(r,tf,candles);
-  levels.forEach(l=>{if(l.value>=minP*.985&&l.value<=maxP*1.015){minP=Math.min(minP,l.value);maxP=Math.max(maxP,l.value);}});
-  const range=Math.max(maxP-minP,maxP*.0001); minP-=range*.05; maxP+=range*.05;
-  const xFor=i=>pad.left+(w-pad.left-pad.right)*(i+.5)/candles.length;
-  const yFor=p=>plotTop+(maxP-p)/(maxP-minP)*(plotBottom-plotTop);
-  chartDrawGrid(ctx,w,h,pad,plotTop,plotBottom,minP,maxP);
-  // Volume: always visible in a dedicated lower panel so participation can be read with price.
-  const maxV=Math.max(...vols.filter(Number.isFinite),1);
-  ctx.save(); ctx.globalAlpha=.72;
-  candles.forEach((k,i)=>{
-    const v=Number(vols[i]); if(!Number.isFinite(v)) return;
-    const x=xFor(i)-cw/2, y=plotBottom+4+(maxV-v)/maxV*volH;
-    ctx.fillStyle=closes[i]>=opens[i]?'#2dd4bf':'#ff5c6c';
-    ctx.fillRect(x,y,Math.max(1,cw),Math.max(1,plotBottom+volH-y));
-  });
-  ctx.restore();
-  ctx.save(); ctx.fillStyle='rgba(207,232,255,.55)'; ctx.font='bold 9px sans-serif'; ctx.textAlign='left'; ctx.fillText('VOLUME',pad.left,plotBottom+15); ctx.restore();
-  // Market structure: confirmed swing HH/HL/LH/LL labels and bias.
-  // This is independent of S/R, so a bearish structure can be shown before
-  // the 15m EMA200 correction-confirmation rule is triggered.
+  const rect=wrap.getBoundingClientRect();
+  if(rect.width < 80 || rect.height < 80) { if(status) status.textContent='Chart waiting for a visible layout…'; return; }
+  const w=rect.width, h=rect.height;
+  const levels=chartLevelCandidates(r,tf,candles);
   const structure=chartStructurePivots(candles);
   const zones=chartZoneObjects(r);
-  // Skip expensive canvas drawing when the exact visible data and dimensions are unchanged.
-  // Hash all visible OHLCV/time values so an interior candle correction also invalidates the cache.
+  // Hash every visible OHLCV/time value before touching the canvas. Assigning
+  // canvas.width/height clears its bitmap even when the dimensions are unchanged.
   let candleHash=2166136261;
   for(let i=0;i<candles.length;i++){
     const row=candles[i]||[];
@@ -9232,6 +9208,31 @@ function chartRender(symbol, tf, hostOverride){
     if(status) status.textContent=`Binance Futures • ${cfg.label} • ${candles.length} candles • Last ${chartFormatPrice(Number(lastCandle[4]))} • Updated ${lastTime.toLocaleTimeString()}`;
     return;
   }
+  c.width=Math.round(w*dpr); c.height=Math.round(h*dpr); c.style.width=w+'px'; c.style.height=h+'px';
+  const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
+  ctx.fillStyle='#0d1724';ctx.fillRect(0,0,w,h);
+  const pad={left:8,right:62,top:12,bottom:54}, volH=Math.min(72,h*.20), plotTop=pad.top, plotBottom=h-pad.bottom-volH;
+  const opens=candles.map(k=>Number(k[1])), highs=candles.map(k=>Number(k[2])), lows=candles.map(k=>Number(k[3])), closes=candles.map(k=>Number(k[4])), vols=candles.map(k=>Number(k[5]));
+  const cw=Math.max(2,(w-pad.left-pad.right)/candles.length*.68);
+  let minP=Math.min(...lows), maxP=Math.max(...highs);
+  levels.forEach(l=>{if(l.value>=minP*.985&&l.value<=maxP*1.015){minP=Math.min(minP,l.value);maxP=Math.max(maxP,l.value);}});
+  const range=Math.max(maxP-minP,maxP*.0001); minP-=range*.05; maxP+=range*.05;
+  const xFor=i=>pad.left+(w-pad.left-pad.right)*(i+.5)/candles.length;
+  const yFor=p=>plotTop+(maxP-p)/(maxP-minP)*(plotBottom-plotTop);
+  chartDrawGrid(ctx,w,h,pad,plotTop,plotBottom,minP,maxP);
+  // Volume: always visible in a dedicated lower panel so participation can be read with price.
+  const maxV=Math.max(...vols.filter(Number.isFinite),1);
+  ctx.save(); ctx.globalAlpha=.72;
+  candles.forEach((k,i)=>{
+    const v=Number(vols[i]); if(!Number.isFinite(v)) return;
+    const x=xFor(i)-cw/2, y=plotBottom+4+(maxV-v)/maxV*volH;
+    ctx.fillStyle=closes[i]>=opens[i]?'#2dd4bf':'#ff5c6c';
+    ctx.fillRect(x,y,Math.max(1,cw),Math.max(1,plotBottom+volH-y));
+  });
+  ctx.restore();
+  ctx.save(); ctx.fillStyle='rgba(207,232,255,.55)'; ctx.font='bold 9px sans-serif'; ctx.textAlign='left'; ctx.fillText('VOLUME',pad.left,plotBottom+15); ctx.restore();
+  // Market structure and zones were computed before the cache check so an
+  // unchanged render can return without modifying the canvas bitmap.
   // Candles
   candles.forEach((k,i)=>{
     const x=xFor(i), o=opens[i], hi=highs[i], lo=lows[i], cl=closes[i], up=cl>=o;
@@ -9276,7 +9277,10 @@ function chartRender(symbol, tf, hostOverride){
     if(status) status.textContent=`Chart error: ${err?.message||'unable to render'}`;
   }
 }
+const chartResizeObservers = new WeakMap();
+let renderingDetachedCards = false;
 function bindBinanceCharts(){
+  if(renderingDetachedCards) return;
   document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>{
     if(!host.dataset.bound){
       host.dataset.bound='1';
@@ -9284,8 +9288,18 @@ function bindBinanceCharts(){
         const btn=ev.target.closest('.binanceTfBtn');
         if(btn){ ev.preventDefault(); chartRender(host.dataset.symbol,btn.dataset.tf,host); }
         const fit=ev.target.closest('.binanceChartAction[data-action="fit"]');
-        if(fit){ ev.preventDefault(); chartRender(host.dataset.symbol,host.dataset.tf||'4h',host); }
+        if(fit){ ev.preventDefault(); host.dataset.chartRenderKey=''; chartRender(host.dataset.symbol,host.dataset.tf||'4h',host); }
       });
+    }
+    const chartWrap=host.querySelector('.binanceChartCanvasWrap');
+    if(chartWrap && typeof ResizeObserver!=='undefined' && !chartResizeObservers.has(host)){
+      const observer=new ResizeObserver(entries=>{
+        const box=entries[0]?.contentRect;
+        if(!box || box.width<80 || box.height<80) return;
+        requestAnimationFrame(()=>chartRender(host.dataset.symbol,host.dataset.tf||'4h',host));
+      });
+      observer.observe(chartWrap);
+      chartResizeObservers.set(host,observer);
     }
     // The Binance Futures chart is displayed directly below the compact
     // symbol/score/accumulation/exhaustion/trader-decision area.
@@ -10646,54 +10660,59 @@ function resultRenderFingerprint(r){
 }
 
 function fastPatchResultDOM(results, isMobile){
+  if(!isMobile || !el.cardView) return false;
+  const existing=Array.from(el.cardView.querySelectorAll('.resultCard.coinCard[data-symbol]'));
+  if(!existing.length) return false;
+  const oldBy=new Map(existing.map(card=>[String(card.dataset.symbol||'').toUpperCase(),card]));
+  const temp=document.createElement('div');
+  const originalCardView=el.cardView;
+  const wasRenderingDetached=renderingDetachedCards;
   try{
-    const symbols = new Set(results.map(r => String(r?.symbol || '').toUpperCase()));
-    const nextFingerprints=new Map(results.map(r=>[String(r?.symbol||'').toUpperCase(),resultRenderFingerprint(r)]));
-    const existingNodes=isMobile
-      ? Array.from(el.cardView.querySelectorAll('.resultCard[data-symbol], .coinCard[data-symbol]'))
-      : Array.from(el.tableView.querySelectorAll('tbody tr[data-symbol]'));
-    for(const node of existingNodes){
-      const sym=String(node.dataset.symbol||'').toUpperCase();
-      if(sym && nextFingerprints.has(sym)){
-        const oldFp=node.dataset.renderFingerprint||'';
-        if(oldFp && oldFp!==nextFingerprints.get(sym)) return false;
-      }
-    }
-    if(isMobile){
-      const cards = Array.from(el.cardView.querySelectorAll('.resultCard[data-symbol]'));
-      if(cards.length < symbols.size) return false;
-      const by = new Map(cards.map(c => [String(c.dataset.symbol||'').toUpperCase(), c]));
-      for(const sym of symbols) if(!by.has(sym)) return false;
-      const frag=document.createDocumentFragment();
-      results.forEach(r=>{ const c=by.get(String(r.symbol).toUpperCase()); c.hidden=false; c.dataset.renderFingerprint=resultRenderFingerprint(r); frag.appendChild(c); });
-      cards.forEach(c=>{ if(!symbols.has(String(c.dataset.symbol||'').toUpperCase())) c.hidden=true; });
-      el.cardView.appendChild(frag);
-      return true;
-    }
-
-    const tbody=el.tableView.querySelector('tbody');
-    if(!tbody) return false;
-    const rows=Array.from(tbody.querySelectorAll('tr[data-symbol]'));
-    const by=new Map();
-    rows.forEach(row=>{
-      const sym=String(row.dataset.symbol||'').toUpperCase();
-      if(!by.has(sym)) by.set(sym, []);
-      by.get(sym).push(row);
-    });
-    if(by.size !== rows.length/2 || by.size < symbols.size) return false;
-    for(const sym of symbols) if(!by.has(sym) || by.get(sym).length < 2) return false;
-    const frag=document.createDocumentFragment();
-    results.forEach(r=>{
-      const pair=by.get(String(r.symbol).toUpperCase());
-      pair.forEach(row=>{ row.hidden=false; row.dataset.renderFingerprint=resultRenderFingerprint(r); frag.appendChild(row); });
-    });
-    rows.forEach(row=>{ if(!symbols.has(String(row.dataset.symbol||'').toUpperCase())) row.hidden=true; });
-    tbody.appendChild(frag);
-    return true;
-  }catch(e){
-    console.warn('Fast result DOM patch failed; falling back to full render:',e);
-    return false;
+    // Render fresh content off-screen, then reconcile by symbol. This keeps
+    // each mounted card stable while refreshing its metrics and analysis.
+    renderingDetachedCards=true;
+    el.cardView=temp;
+    renderCards(results);
+  }finally{
+    el.cardView=originalCardView;
+    renderingDetachedCards=wasRenderingDetached;
   }
+  const fresh=Array.from(temp.querySelectorAll('.resultCard.coinCard[data-symbol]'));
+  if(!fresh.length) return false;
+  const frag=document.createDocumentFragment();
+  const nextSymbols=new Set();
+  window.results=Array.isArray(results)?results:[];
+  fresh.forEach(nextCard=>{
+    const sym=String(nextCard.dataset.symbol||'').toUpperCase();
+    if(!sym) return;
+    nextSymbols.add(sym);
+    const current=oldBy.get(sym);
+    if(!current){
+      nextCard.dataset.renderFingerprint=resultRenderFingerprint(results.find(r=>String(r?.symbol||'').toUpperCase()===sym));
+      frag.appendChild(nextCard);
+      return;
+    }
+    const oldChart=current.querySelector('.binanceChartPanel');
+    const newChart=nextCard.querySelector('.binanceChartPanel');
+    if(oldChart && newChart){
+      oldChart.dataset.chartRenderKey='';
+      newChart.replaceWith(oldChart);
+    }
+    current.className=nextCard.className;
+    current.dataset.symbol=sym;
+    current.replaceChildren(...Array.from(nextCard.childNodes));
+    const row=results.find(r=>String(r?.symbol||'').toUpperCase()===sym);
+    current.dataset.renderFingerprint=resultRenderFingerprint(row);
+    frag.appendChild(current);
+  });
+  // Remove symbols absent from this completed dataset, then append cards in
+  // the selected sort order. This is only called after an atomic scan commit.
+  existing.forEach(card=>{ if(!nextSymbols.has(String(card.dataset.symbol||'').toUpperCase())) card.remove(); });
+  originalCardView.appendChild(frag);
+  window.__renderShapeKey=Array.from(nextSymbols).join('|');
+  try{ bindBinanceCharts(); }catch(e){ console.warn('Chart rebind after card update failed:',e); }
+  try{ restoreHistoricalCompareStates(); }catch(e){}
+  return true;
 }
 
 /* ---------- Trading interpretation renderer ---------- */
@@ -11007,7 +11026,7 @@ function writeBackgroundScanState(patch){
   }catch(e){}
 }
 function getScannerIntervalMs(){
-  const sec = Math.max(10, Math.min(3600, parseInt(el.interval?.value,10) || 120));
+  const sec = Math.max(60, Math.min(3600, parseInt(el.interval?.value,10) || 300));
   return sec * 1000;
 }
 function getActiveScannerLabel(){
@@ -11503,7 +11522,7 @@ async function runScan(once=false, suppliedSession=null){
     if(el.countdown) el.countdown.innerText = 'Scanning Market Scan…';
     const N = Math.max(5, Math.min(60, parseInt(el.prefilter.value,10) || 30));
     const delayMs = Math.max(50, Math.min(2000, parseInt(el.delay.value,10) || 450));
-    const intervalSec = Math.max(10, Math.min(3600, parseInt(el.interval.value,10) || 60));
+    const intervalSec = Math.max(60, Math.min(3600, parseInt(el.interval.value,10) || 300));
 
     const top = await getTopN(N);
     if(session !== modeSession || activeViewMode !== 'scan') return;
@@ -11739,7 +11758,7 @@ el.unifiedScanBtn.addEventListener('click', async () => {
       await runTop30Scan({ positive:true, mode:'resistance', session });
       if(session === modeSession && activeViewMode === 'scan'){
         marketAutoEnabled = true;
-        const intervalSec = Math.max(10, Math.min(3600, parseInt(el.interval.value,10) || 120));
+        const intervalSec = Math.max(60, Math.min(3600, parseInt(el.interval.value,10) || 300));
         scheduleUnifiedScannerAutoRefresh(intervalSec * 1000, mode);
       }
     } else if (mode === 'topRed') {
@@ -11747,7 +11766,7 @@ el.unifiedScanBtn.addEventListener('click', async () => {
       await runTop30Scan({ positive:false, mode:'bearish', session });
       if(session === modeSession && activeViewMode === 'scan'){
         marketAutoEnabled = true;
-        const intervalSec = Math.max(10, Math.min(3600, parseInt(el.interval.value,10) || 120));
+        const intervalSec = Math.max(60, Math.min(3600, parseInt(el.interval.value,10) || 300));
         scheduleUnifiedScannerAutoRefresh(intervalSec * 1000, mode);
       }
     } else if (mode === 'below50') {
@@ -11758,7 +11777,7 @@ el.unifiedScanBtn.addEventListener('click', async () => {
       else throw new Error('Below-50 scanner function was not found.');
       if(session === modeSession && activeViewMode === 'scan'){
         marketAutoEnabled = true;
-        const intervalSec = Math.max(10, Math.min(3600, parseInt(el.interval.value,10) || 120));
+        const intervalSec = Math.max(60, Math.min(3600, parseInt(el.interval.value,10) || 300));
         scheduleUnifiedScannerAutoRefresh(intervalSec * 1000, mode);
       }
     } else {
