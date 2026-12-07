@@ -10544,7 +10544,7 @@ function renderResponsiveResults(results, allowFast=false){
   preserveExpandedDetailState();
   preserveHistoricalCompareState();
   const safe = Array.isArray(results) ? results.filter(Boolean) : [];
-  const isMobile = window.matchMedia && window.matchMedia('(max-width: 760px)').matches;
+  const isMobile = window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
 
   const key = safe.map(r => String(r?.symbol || '').toUpperCase()).join('|');
   const prevKey = window.__renderShapeKey || '';
@@ -11346,7 +11346,7 @@ function commitMarketScanResults(nextResults){
   // Anti-flicker refresh: when the same symbols are already mounted, move/show/hide
   // existing nodes instead of rebuilding the entire result surface. This preserves
   // open evidence panels, chart canvases, chart timeframe, and scroll position.
-  const isMobile = window.matchMedia && window.matchMedia('(max-width: 760px)').matches;
+  const isMobile = window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
   const patched = typeof fastPatchResultDOM === 'function' && fastPatchResultDOM(displayResults, isMobile);
   if(!patched){
     // A full render is only needed when the result shape changes (new/removed coins
