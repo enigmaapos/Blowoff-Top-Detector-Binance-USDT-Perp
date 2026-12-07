@@ -282,6 +282,8 @@
 }
 .resultCard{
   position:relative;overflow:hidden;
+  content-visibility:auto;
+  contain-intrinsic-size: 1px 900px;
   padding:14px;border:1px solid rgba(159,179,204,.10);border-radius:14px;
   background:linear-gradient(180deg,rgba(16,28,46,.95),rgba(8,16,29,.98));
   box-shadow:0 10px 24px rgba(0,0,0,.18);
@@ -583,7 +585,7 @@ table{min-width:0!important;width:100%}.tableScroll{width:100%;overflow-x:auto;-
 
 /* v14 visual hierarchy: clear correction guide + separated coin cards */
 #cardView{display:block}
-#cardView > .coinCard{margin:0 0 18px 0 !important;border:1px solid #243247 !important;border-radius:14px !important;box-shadow:0 10px 26px rgba(0,0,0,.28) !important;background:#0b1220 !important}
+#cardView > .coinCard{content-visibility:auto;contain-intrinsic-size:1px 900px;margin:0 0 18px 0 !important;border:1px solid #243247 !important;border-radius:14px !important;box-shadow:0 10px 26px rgba(0,0,0,.28) !important;background:#0b1220 !important}
 #cardView > .coinCard:last-child{margin-bottom:0 !important}
 .correctionGuidePro{margin-top:12px;padding:13px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.12);border-left:5px solid var(--cg-color,#7edcff);background:rgba(255,255,255,.035);box-shadow:inset 0 1px 0 rgba(255,255,255,.02)}
 .correctionGuidePro .cgTitle{font-size:12px;font-weight:900;letter-spacing:.07em;text-transform:uppercase;color:#cfe8ff}
@@ -9365,6 +9367,8 @@ function chartRender(symbol, tf, hostOverride){
   const rect=wrap.getBoundingClientRect();
   if(rect.width < 80 || rect.height < 80) { if(status) status.textContent='Chart waiting for a visible layout…'; return; }
   const w=rect.width, h=rect.height;
+  host.dataset.lastChartWidth=String(Math.round(w*100)/100);
+  host.dataset.lastChartHeight=String(Math.round(h*100)/100);
   const levels=chartLevelCandidates(r,tf,candles);
   const structure=chartStructurePivots(candles);
   const zones=chartZoneObjects(r);
@@ -9476,8 +9480,24 @@ function chartRender(symbol, tf, hostOverride){
     if(status) status.textContent=`Chart error: ${err?.message||'unable to render'}`;
   }
 }
+// Charts are deliberately lazy: only charts approaching the viewport are
+// rendered. This prevents every off-screen card from doing candle hashing,
+// pivot detection, level clustering and canvas drawing during a scan refresh.
 const chartResizeObservers = new WeakMap();
+const chartObservedHosts = new WeakSet();
+const chartVisibleHosts = new WeakSet();
 let renderingDetachedCards = false;
+const chartIntersectionObserver = typeof IntersectionObserver!=='undefined'
+  ? new IntersectionObserver(entries=>{
+      entries.forEach(entry=>{
+        if(!entry.isIntersecting) return;
+        const host=entry.target;
+        chartVisibleHosts.add(host);
+        chartIntersectionObserver.unobserve(host);
+        chartRender(host.dataset.symbol,host.dataset.tf||'4h',host);
+      });
+    },{root:null,rootMargin:'500px 0px',threshold:0.01})
+  : null;
 function bindBinanceCharts(){
   if(renderingDetachedCards) return;
   document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>{
@@ -9494,31 +9514,24 @@ function bindBinanceCharts(){
     if(chartWrap && typeof ResizeObserver!=='undefined' && !chartResizeObservers.has(host)){
       const observer=new ResizeObserver(entries=>{
         const box=entries[0]?.contentRect;
-        if(!box || box.width<80 || box.height<80) return;
+        if(!box || box.width<80 || box.height<80 || !chartVisibleHosts.has(host)) return;
+        const w=Math.round(box.width*100)/100, h=Math.round(box.height*100)/100;
+        if(Math.abs(w-Number(host.dataset.lastChartWidth||0))<1 && Math.abs(h-Number(host.dataset.lastChartHeight||0))<1) return;
         requestAnimationFrame(()=>chartRender(host.dataset.symbol,host.dataset.tf||'4h',host));
       });
       observer.observe(chartWrap);
       chartResizeObservers.set(host,observer);
     }
-    // The Binance Futures chart is displayed directly below the compact
-    // symbol/score/accumulation/exhaustion/trader-decision area.
-    chartRender(host.dataset.symbol,host.dataset.tf||'4h',host);
+    if(!chartObservedHosts.has(host)){
+      chartObservedHosts.add(host);
+      if(chartIntersectionObserver) chartIntersectionObserver.observe(host);
+      else { chartVisibleHosts.add(host); chartRender(host.dataset.symbol,host.dataset.tf||'4h',host); }
+    }else if(chartVisibleHosts.has(host)){
+      // Existing visible charts are refreshed when their card data changes.
+      chartRender(host.dataset.symbol,host.dataset.tf||'4h',host);
+    }
   });
 }
-let chartResizeFrame=0;
-window.addEventListener('resize',()=>{
-  if(chartResizeFrame) cancelAnimationFrame(chartResizeFrame);
-  chartResizeFrame=requestAnimationFrame(()=>{
-    chartResizeFrame=0;
-    document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>{
-      chartRender(host.dataset.symbol,host.dataset.tf||'4h',host);
-    });
-  });
-},{passive:true});
-// Chart is outside Detailed Evidence; render once after the initial layout settles.
-window.addEventListener('load',()=>{
-  requestAnimationFrame(()=>document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>chartRender(host.dataset.symbol,host.dataset.tf||'4h',host)));
-});
 
 function calculateUnifiedMarketCycle(item){
   item=item||{};
@@ -10493,6 +10506,7 @@ function renderCards(results){
     const confirmed=ema200!=null && Number(ema200)<0;
     const dist=/distribution|breakdown/i.test(String(phase.phase||''));
     const state=professionalState(r,rec);
+    const trendState=calculateTrendExhaustionState(r);
     const phasePct=Math.max(0,Math.min(100,Number(phase.confidence)||0));
     const distInfo=distributionRiskLabel(phase.phase,phasePct);
     const a4h=Number((r.accumChecks||[]).find(t=>t.tf==='4h')?.result?.confidence??0);
@@ -10611,7 +10625,7 @@ function renderCards(results){
 
         <div style="margin-top:11px"><strong>What matters now</strong>
           <div class="signalGrid" style="margin-top:7px">
-            <div class="signalItem"><strong>🧠 Cycle</strong><br>${cyclePhase}<br><span class="small">Similarity ${simPct}% • context only</span></div><div class="signalItem"><strong>🟠 Trend State</strong><br>${calculateTrendExhaustionState(r).label}<br><span class="small">Score ${calculateTrendExhaustionState(r).score}/100 • warning only</span></div>
+            <div class="signalItem"><strong>🧠 Cycle</strong><br>${cyclePhase}<br><span class="small">Similarity ${simPct}% • context only</span></div><div class="signalItem"><strong>🟠 Trend State</strong><br>${trendState.label}<br><span class="small">Score ${trendState.score}/100 • warning only</span></div>
             <div class="signalItem"><strong>🔥 Exhaustion</strong><br>${r.preCrash?.score||0}/${r.preCrash?.max||13}<br><span class="small">warning</span></div>
             <div class="signalItem"><strong>🟢 Accumulation</strong><br>${accum.confidence}%<br><span class="small">support</span></div>
             <div class="signalItem"><strong>📉 1D Volume</strong><br>${Number.isFinite(Number(r.volume1dTrendPct))?(Number(r.volume1dTrendPct)>=0?'+':'')+Number(r.volume1dTrendPct).toFixed(1)+'%':'n/a'}<br><span class="small">${r.volume1dFalling?'participation declining':r.volume1dWeakening?'participation weakening':'stable / improving'}</span></div>
