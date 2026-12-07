@@ -756,7 +756,7 @@ body.authLocked{overflow:hidden}
         </div>
         <div class="controlItem">
           <label class="controlLabel">Blowoff Score ≥</label>
-          <input id="threshold" type="number" value="4" min="1" max="8"/>
+          <input id="threshold" type="number" value="4" min="1" max="6"/>
           <div class="dashboardHint">Minimum score for a flag.</div>
         </div>
         <div class="controlItem">
@@ -1253,7 +1253,7 @@ async function ensureExchangeInfo() {
     if (!Array.isArray(results)) return;
 
     const seen = new Set();
-    const blowoffThreshold = Math.max(1, parseInt(el.threshold?.value, 10) || 4);
+    const blowoffThreshold = Math.max(1, Math.min(6, parseInt(el.threshold?.value, 10) || 4));
 
     for (const item of results) {
       if (!item?.symbol) continue;
@@ -1426,7 +1426,7 @@ function calculateTopDetectionStack(item){
 
     // Existing blowoff score is retained as one component, not replaced.
     const blowRaw=Number(item.score||0);
-    const blowoff=clamp((blowRaw/8)*100);
+    const blowoff=clamp((blowRaw/6)*100);
 
     const components={
       blowoff:Math.round(blowoff),
@@ -1506,6 +1506,25 @@ function calculateTopDetectionStack(item){
   }catch(err){
     return {score:0,level:'TOP DETECTOR ERROR',components:{},reasons:[err.message],meta:{}};
   }
+}
+
+// Apply the accumulation → double-top contribution exactly once and identically
+// for fresh analyses and cached analyses. Do not boost an insufficient-data result.
+function applyAccumulationReversalTopBoost(topDetection, accumulationReversal){
+  if(!topDetection || topDetection.level === 'INSUFFICIENT DATA') return topDetection;
+  const stage = String(accumulationReversal?.stage || 'NONE').toUpperCase();
+  const boost = {FORMING:3, DOUBLE_TOP:5, BREAKOUT:10, RETEST:16, REVERSAL_CONFIRMED:20}[stage] || 0;
+  if(!boost) return topDetection;
+  topDetection.score = Math.min(100, Number(topDetection.score || 0) + boost);
+  topDetection.components = topDetection.components || {};
+  topDetection.components.accumulationDoubleTop = Math.min(100, Math.round(boost * 5));
+  topDetection.reasons = topDetection.reasons || [];
+  const reason = `Accumulation → double-top sequence: ${accumulationReversal?.state || stage}`;
+  if(!topDetection.reasons.includes(reason)) topDetection.reasons.unshift(reason);
+  if(topDetection.score >= 70) topDetection.level = '🔴 HIGH TOP RISK';
+  else if(topDetection.score >= 45) topDetection.level = '🟠 TOPPING DEVELOPING';
+  else if(topDetection.score >= 25) topDetection.level = '🟡 TOP RISK INCREASING';
+  return topDetection;
 }
 
 function calculateTrendExhaustionState(item){
@@ -1900,7 +1919,7 @@ function calculateOverallMarketVerdict(r){
     0
   )));
   const exhaustion = Math.max(0, Math.min(100, Number(r.preCrashConfidence ?? r.exhaustion ?? 0)));
-  const blowoff = Number(r.score || 0);
+  const blowoff = Math.max(0,Math.min(100,(Number(r.score||0)/6)*100));
   const similarity = Number(cycle.similarityPct ?? r.cycleMatch ?? 0);
 
   const authoritative = getAuthoritativeMarketPhase(r);
@@ -2095,7 +2114,7 @@ function renderMarketStructurePsychology(r){
   const support = r.support ?? r.supportLevel ?? ms.support ?? null;
   const resistance = r.resistance ?? r.resistanceLevel ?? ms.resistance ?? null;
 
-  const blowoff = mspNum(r.score);
+  const blowoff = mspNum(r.score) == null ? null : Math.round(Math.max(0,Math.min(6,Number(r.score)))/6*100);
   const preCrash = r.preCrash && typeof r.preCrash === "object" ? r.preCrash : {};
   const exhaustion =
     preCrash.confidence != null ? mspPct(preCrash.confidence)
@@ -2734,19 +2753,9 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
         k4h:cached.k4h, closeNow:Number(cached.k4h.at(-1)?.[4]||cached.closeNow)
       }) : null;
       cached.liquidity = detectLiquidityIntelligence(cached);
-      cached.topDetection = calculateTopDetectionStack(cached);
-      const cachedAdrStage=cached.accumulationReversal?.stage||'NONE';
-      const cachedAdrBoost={DOUBLE_TOP:4,BREAKOUT:10,RETEST:16,REVERSAL_CONFIRMED:20}[cachedAdrStage]||0;
-      if(cachedAdrBoost){
-        cached.topDetection.score=Math.min(100,Number(cached.topDetection.score||0)+cachedAdrBoost);
-        cached.topDetection.components=cached.topDetection.components||{};
-        cached.topDetection.components.accumulationDoubleTop=Math.min(100,Math.round(cachedAdrBoost*5));
-        cached.topDetection.reasons=cached.topDetection.reasons||[];
-        cached.topDetection.reasons.unshift(`Accumulation → double-top sequence: ${cached.accumulationReversal.state}`);
-        if(cached.topDetection.score>=70) cached.topDetection.level='🔴 HIGH TOP RISK';
-        else if(cached.topDetection.score>=45) cached.topDetection.level='🟠 TOPPING DEVELOPING';
-        else if(cached.topDetection.score>=25) cached.topDetection.level='🟡 TOP RISK INCREASING';
-      }
+      cached.topDetection = applyAccumulationReversalTopBoost(
+        calculateTopDetectionStack(cached), cached.accumulationReversal
+      );
       try{
         cached.correctionGuide=getCorrectionGuide(cached);
         cached.liquidity=detectLiquidityIntelligence(cached);
@@ -3107,25 +3116,6 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
     // ===== local liquidity intelligence (no extra API calls) =====
     result.liquidity = detectLiquidityIntelligence(result);
 
-    // ===== upgraded multi-detector top stack =====
-    result.topDetection = calculateTopDetectionStack(result);
-
-    // The dedicated accumulation/double-top sequence is structural context,
-    // not a replacement for the independent correction confirmation layer.
-    // It raises top-risk only when the sequence has actually progressed.
-    const adrStage = result.accumulationReversal?.stage || 'NONE';
-    const adrBoost = {FORMING:3, DOUBLE_TOP:5, BREAKOUT:10, RETEST:16, REVERSAL_CONFIRMED:20}[adrStage] || 0;
-    if(adrBoost){
-      result.topDetection.score = Math.min(100, Number(result.topDetection.score||0) + adrBoost);
-      result.topDetection.components = result.topDetection.components || {};
-      result.topDetection.components.accumulationDoubleTop = Math.min(100, Math.round(adrBoost * 5));
-      result.topDetection.reasons = result.topDetection.reasons || [];
-      result.topDetection.reasons.unshift(`Accumulation → double-top sequence: ${result.accumulationReversal.state}`);
-      if(result.topDetection.score>=70) result.topDetection.level='🔴 HIGH TOP RISK';
-      else if(result.topDetection.score>=45) result.topDetection.level='🟠 TOPPING DEVELOPING';
-      else if(result.topDetection.score>=25) result.topDetection.level='🟡 TOP RISK INCREASING';
-    }
-
     // ===== compute a blowoff-style score (same logic as queueSymbolAnalysis) =====
     let s = 0;
     // stricter 1D extreme
@@ -3137,13 +3127,19 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
     // wick/climax (slightly adjusted threshold to match queue)
     if(result.wickRatio4 !== null && result.wickRatio4 >= 1.6) s++;
     // big EMA stretch (tweak threshold to match your queue logic)
-    if(result.ema70DistPct && Math.abs(result.ema70DistPct) >= 20) s++;
+    if(Number.isFinite(Number(result.ema70DistPct)) && Number(result.ema70DistPct) >= 20) s++;
     // lower highs / breakdown
     if(result.lowerHigh) s++;
     // placeholder for other checks your queue uses (capitulation, dead-cat etc.)
     // e.g. if(result.preCrash && result.preCrash.someFlag) s++;
 
     result.score = s;
+
+    // Calculate Top Stack only after the raw Blowoff Score exists.
+    // This keeps the Blowoff component consistent between fresh and cached analysis.
+    result.topDetection = applyAccumulationReversalTopBoost(
+      calculateTopDetectionStack(result), result.accumulationReversal
+    );
 
       // Cycle Match is context; Blowoff remains score/explanation based; Correction Guide stays separate.
       applyCycleScores(result);
@@ -5388,7 +5384,7 @@ function calculateCalibratedReversalChance(item){
 
   const rsi1d=num(p.rsi1d), rsi4h=num(p.rsi4h), rsi15=num(p.rsi15);
   const vol=num(p.volSpike4), wick=num(p.wickRatio4), emaStretch=Math.abs(num(p.ema70DistPct));
-  const blow=clamp(num(p.score)/8*100);
+  const blow=clamp(num(p.score)/6*100);
   const pre=clamp(num(p.preCrash?.confidence));
   const top=clamp(num(p.topDetection?.score));
   const accum=clamp(num(p.accumCombined?.confidence));
@@ -5558,22 +5554,32 @@ function renderCalibratedReversalChance(item, compact=false){
 }
 
 function explainBlowoff(item){
-  const p = item;
-  let pts=0; const reasons=[];
-  if(p.rsi1d !== null && p.rsi1d >= 88){ pts+=2; reasons.push(`1D RSI ${p.rsi1d.toFixed(1)}`); } else if(p.rsi1d !== null && p.rsi1d >= 80){ pts+=1; reasons.push(`1D RSI ${p.rsi1d.toFixed(1)}`); }
-  if(p.rsi4h !== null && p.rsi4h >= 85){ pts+=1; reasons.push(`4H RSI ${p.rsi4h.toFixed(1)}`); }
-  if(p.volSpike4 >= 3){ pts+=2; reasons.push(`Vol climax ×${p.volSpike4}`);} else if(p.volSpike4 >= 1.8){ pts+=1; reasons.push(`Vol spike ×${p.volSpike4}`);}
-  if(p.wickRatio4 >= 2.0){ pts+=2; reasons.push(`Upper wick ratio ${p.wickRatio4.toFixed(2)}`);} else if(p.wickRatio4 >= 1.2){ pts+=1; reasons.push(`Upper wick ${p.wickRatio4.toFixed(2)}`);}
-  if(p.ema70DistPct >= 150){ pts+=2; reasons.push(`EMA stretch ${p.ema70DistPct}%`);} else if(p.ema70DistPct >= 50){ pts+=1; reasons.push(`EMA stretch ${p.ema70DistPct}%`);}
-  if(typeof p.fundingRate === 'number'){ if(p.fundingRate < -0.001){ pts+=2; reasons.push(`Funding strongly negative ${(p.fundingRate*100).toFixed(3)}%`);} else if(p.fundingRate < -0.0005){ pts+=1; reasons.push(`Funding negative ${(p.fundingRate*100).toFixed(3)}%`);} }
-  if(p.lowerHigh){ pts+=1; reasons.push('Lower high'); }
-  if(typeof p.score === 'number'){ if(p.score >= 6) pts+=2; else if(p.score >= 4) pts+=1; }
+  const p=item||{};
+  // Use the exact same six checks as result.score. This prevents the displayed
+  // Blowoff label from contradicting the numeric score.
+  const score=Math.max(0,Math.min(6,Math.round(Number(p.score)||0)));
+  const reasons=[];
+  const rsi1d=Number(p.rsi1d), rsi4h=Number(p.rsi4h);
+  const vol=Number(p.volSpike4), wick=Number(p.wickRatio4);
+  const ema=Number(p.ema70DistPct);
+  if(Number.isFinite(rsi1d)&&rsi1d>=88) reasons.push(`1D RSI ${rsi1d.toFixed(1)} ≥ 88`);
+  if(Number.isFinite(rsi4h)&&rsi4h>=80) reasons.push(`4H RSI ${rsi4h.toFixed(1)} ≥ 80`);
+  if(Number.isFinite(vol)&&vol>=1.8) reasons.push(`4H volume spike ×${vol.toFixed(2)}`);
+  if(Number.isFinite(wick)&&wick>=1.6) reasons.push(`4H upper-wick ratio ${wick.toFixed(2)}`);
+  if(Number.isFinite(ema)&&ema>=20) reasons.push(`Upside EMA70 extension ${ema.toFixed(1)}%`);
+  if(p.lowerHigh) reasons.push('Lower-high structure detected');
+
   let label='None', color='#9fb3cc';
-  if(pts >= 10){ label='Extreme'; color='#e74c3c'; } else if(pts >= 7){ label='High'; color='#ff6b43'; } else if(pts >= 4){ label='Medium'; color='#ffd966'; } else if(pts >= 2){ label='Low'; color='#7bd389'; }
+  if(score>=6){label='Extreme';color='#e74c3c';}
+  else if(score>=5){label='High';color='#ff6b43';}
+  else if(score>=3){label='Medium';color='#ffd966';}
+  else if(score>=1){label='Low';color='#7bd389';}
   const calibrated=calculateCalibratedReversalChance(p);
-  const topReasons = reasons.slice(0,4);
-  const explanation = topReasons.length ? `${topReasons.join('; ')}. Calibrated reversal chance: ${calibrated.prob}%.` : `No clear exhaustion signals detected.`;
-  return {pts, label, color, prob:calibrated.prob, explanation, reasons: topReasons, reversal:calibrated};
+  const topReasons=reasons.slice(0,4);
+  const explanation=topReasons.length
+    ? `${topReasons.join('; ')}. Calibrated reversal chance: ${calibrated.prob}%.`
+    : 'No qualifying blowoff conditions detected.';
+  return {pts:score,label,color,prob:calibrated.prob,explanation,reasons:topReasons,reversal:calibrated};
 }
 
 /* ============================================================
@@ -7488,7 +7494,7 @@ function getFinalRecommendation(item){
   const vol=Number(r.volSpike4||1), wick=Number(r.wickRatio4||0), ema70=Number(r.ema70DistPct||0);
   const funding=Number(r.fundingRate||0), drop=Number(r.dropPctFromPeak||0);
   const simPct=Math.round(Number(r.similarity||0)*100);
-  const blow=Number(r.score||0);
+  const blow=Math.max(0,Math.min(100,(Number(r.score||0)/6)*100));
   const warningScore=Number(r.preCrash?.score||0), warningMax=Number(r.preCrash?.max||13);
   const phase=String(r.phase?.phase||r.phase||'Unknown');
   const phaseLc=phase.toLowerCase();
@@ -7502,7 +7508,7 @@ function getFinalRecommendation(item){
   const isDistribution=/distribution|breakdown/.test(phaseLc);
   const isCapitulation=/capitulation/.test(phaseLc);
   const isRecovery=cgCode==='POST_CORRECTION_RECOVERY';
-  const blowoffStrong = (Number(r.score||0)>=7 && rsi4h>=80 && vol>=2) || (rsi4h>=88 && vol>=3 && Number(r.topDetection?.score||0)>=75);
+  const blowoffStrong = (Number(r.score||0)>=6 && rsi4h>=80 && vol>=2) || (rsi4h>=88 && vol>=3 && Number(r.topDetection?.score||0)>=75);
   const exhaustion = rsi4h>=75 || vol>=2 || ema70>=20 || wick>=1.5 || warningScore>=6 || blow>=20;
   const strongSupport = accum>=65 && a4h>=55 && a1h>=50;
   const broadSupport = accum>=58 && a4h>=50 && a15>=55;
@@ -7880,7 +7886,7 @@ function calculateTimingFramework(item, side){
   const phase=String(r.phase?.phase||r.phase||'');
   const cg=r.correctionGuide||getCorrectionGuide(r)||{};
   const rsi4h=Number(r.rsi4h||0), accum=Number(r.accumCombined?.confidence??r.accum??0);
-  const ema70=Number(r.ema70DistPct||0), blow=Number(r.score||0);
+  const ema70=Number(r.ema70DistPct||0), blow=Math.max(0,Math.min(100,(Number(r.score||0)/6)*100));
   const dist=/distribution|breakdown/i.test(phase);
   const setupShort = dist || rsi4h>=78 || ema70>=12 || blow>=10 || !!r.lowerHigh || String(cg.code||'').includes('RISK') || String(cg.code||'').includes('DEVELOPING');
   const setupLong = !setupShort && (accum>=55 || /accumulation|re-accumulation|recovery/i.test(phase));
@@ -8020,7 +8026,7 @@ function getTraderDecisionZones(r){
   const lowerHigh=!!item.hasLowerHigh || Number(item.lowerHighCount||0)>0 || (item.phase?.reasons||[]).some(x=>/lower[- ]?high/i.test(String(x)));
   const higherLow=!!item.hasHigherLow || Number(item.higherLowCount||0)>0 || (item.phase?.reasons||[]).some(x=>/higher[- ]?low/i.test(String(x)));
   const ema70=Number(item.ema70DistPct||0);
-  const blow=Number(item.score||0);
+  const blow=Math.max(0,Math.min(100,(Number(item.score||0)/6)*100));
   const warning=Number(item.preCrash?.score||0);
   const correctionRecovery=correction && (recovery || rsi4h<70 || Number(item.returnToNormal?.score||0)>=3);
 
@@ -8772,7 +8778,7 @@ function renderProfessionalAnalysis(r, rec, srec, longTargets){
   const correction=r.correctionGuide||{};
   const warning=r.preCrash||{};
   const sim=Math.round(Number(r.similarity||0)*100);
-  const blow=Math.round(Number(r.score||0));
+  const blow=Math.round(Math.max(0,Math.min(6,Number(r.score||0)))/6*100);
   const shortTargets=(srec.targets||[]).filter(x=>x!=null && Number.isFinite(Number(x)));
   const resistance=(longTargets?[longTargets.t1,longTargets.t2,longTargets.t3]:[]).filter(x=>x!=null && Number.isFinite(Number(x)));
   const support=(longTargets?[longTargets.s1,longTargets.s2,longTargets.s3]:[]).filter(x=>x!=null && Number.isFinite(Number(x)));
@@ -8922,7 +8928,7 @@ function restoreClosed(){
 
 /* ---------- RENDER TABLE & CARDS ---------- */
 function renderTable(results){
-  const threshold=parseInt(el.threshold.value,10)||4;
+  const threshold=Math.max(1,Math.min(6,parseInt(el.threshold.value,10)||4));
   const rows=results.map(r=>{
     const expl=explainBlowoff(r), rec=getFinalRecommendation(r), srec=getShortTermRecommendation(r), lt=getLongTermTargets(r);
     const phase=r.phase||{phase:'Unknown',confidence:0};
@@ -8935,7 +8941,7 @@ function renderTable(results){
     let status=r.score>=threshold?'<span class="blowBadge">🔥 Blowoff</span>':r.score===threshold-1?'<span class="potBadge">⚠ Potential</span>':'<span class="small">normal</span>';
     const tf=(r.accumChecks||[]).map(t=>`${t.tf}:${t.result.confidence}%${t.result.isAccum?'✓':''}`).join(' | ');
     const pro=renderProfessionalAnalysis(r,rec,srec,lt);
-    return `<tr data-symbol="${String(r.symbol||'').replace(/"/g,'&quot;')}"><td class="coinCell"><div class="coinName">${String(r.symbol||'').replace(/USDT$/i,'')}</div><div class="coinTicker">${r.symbol}</div><div style="margin-top:7px">${favoriteButtonHtml(r.symbol)} ${closeButtonHtml(r.symbol)}</div><div style="margin-top:7px">${histGet(histSymbol(r)) ? histCardActionsHtml(r) : `<button type="button" class="alt histSaveBtn" data-symbol="${histSymbol(r)}">📌 Save observation</button>`}</div><div style="margin-top:7px">${status} <span class="accBadge">Accum ${accum.confidence}%</span> <span class="phaseTag">${phase.phase}</span></div><div style="margin-top:7px">${renderTrendExhaustionState(r)}${renderLiquidityIntelligence(r)}</div></td><td>${r.closeNow}</td><td>${Number(r.rsi4h||0).toFixed(1)}</td><td class="small">Vol×${r.volSpike4} • Wick ${Number(r.wickRatio4||0).toFixed(2)} • EMA70 ${r.ema70DistPct}%<br>EMA200 ${cg.ema200Stretch15==null?'n/a':Number(cg.ema200Stretch15).toFixed(2)+'%'}</td><td class="small"><span class="phasePill">${cyclePhase}</span><br><strong>Similarity:</strong> <span class="metricPill">${simPct}%</span> • Blowoff ${r.score??0}/8 • ${r.expl?.label||'None'}<br>${tf}<br><strong>SMC:</strong> ${r.smcBreakerBlock?.state||'No setup'}</td></tr><tr data-symbol="${String(r.symbol||'').replace(/"/g,'&quot;')}" ><td colspan="5" style="padding:10px 12px">${renderCalibratedReversalChance(r,false)}<details class="coinDetails"><summary><strong>＋ Detailed evidence</strong></summary><div class="coinDetailsBody" style="margin-top:10px">${pro}</div></details></td></tr>`;
+    return `<tr data-symbol="${String(r.symbol||'').replace(/"/g,'&quot;')}"><td class="coinCell"><div class="coinName">${String(r.symbol||'').replace(/USDT$/i,'')}</div><div class="coinTicker">${r.symbol}</div><div style="margin-top:7px">${favoriteButtonHtml(r.symbol)} ${closeButtonHtml(r.symbol)}</div><div style="margin-top:7px">${histGet(histSymbol(r)) ? histCardActionsHtml(r) : `<button type="button" class="alt histSaveBtn" data-symbol="${histSymbol(r)}">📌 Save observation</button>`}</div><div style="margin-top:7px">${status} <span class="accBadge">Accum ${accum.confidence}%</span> <span class="phaseTag">${phase.phase}</span></div><div style="margin-top:7px">${renderTrendExhaustionState(r)}${renderLiquidityIntelligence(r)}</div></td><td>${r.closeNow}</td><td>${Number(r.rsi4h||0).toFixed(1)}</td><td class="small">Vol×${r.volSpike4} • Wick ${Number(r.wickRatio4||0).toFixed(2)} • EMA70 ${r.ema70DistPct}%<br>EMA200 ${cg.ema200Stretch15==null?'n/a':Number(cg.ema200Stretch15).toFixed(2)+'%'}</td><td class="small"><span class="phasePill">${cyclePhase}</span><br><strong>Similarity:</strong> <span class="metricPill">${simPct}%</span> • Blowoff ${r.score??0}/6 • ${r.expl?.label||'None'}<br>${tf}<br><strong>SMC:</strong> ${r.smcBreakerBlock?.state||'No setup'}</td></tr><tr data-symbol="${String(r.symbol||'').replace(/"/g,'&quot;')}" ><td colspan="5" style="padding:10px 12px">${renderCalibratedReversalChance(r,false)}<details class="coinDetails"><summary><strong>＋ Detailed evidence</strong></summary><div class="coinDetailsBody" style="margin-top:10px">${pro}</div></details></td></tr>`;
   }).join('');
   el.tableView.innerHTML=`<div class="card-panel"><div class="tableScroll"><table><thead><tr><th>Symbol / Status</th><th>Last</th><th>RSI4H</th><th>Signals</th><th>Context / Accumulation</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
@@ -9155,8 +9161,7 @@ function chartDrawLine(ctx, values, xFor, yFor, lineWidth, dash){
 }
 function chartRender(symbol, tf, hostOverride){
   const safeSymbol=String(symbol||'');
-  // Callers that already hold the chart host avoid scanning every chart card.
-  const host=hostOverride || Array.from(document.querySelectorAll('.binanceChartPanel[data-symbol]')).find(h=>String(h.dataset.symbol||'').toUpperCase()===safeSymbol.toUpperCase());
+  const host=hostOverride || [...document.querySelectorAll('.binanceChartPanel[data-symbol]')].find(h=>String(h.dataset.symbol||'').toUpperCase()===safeSymbol.toUpperCase());
   if(!host) return;
   const status=host.querySelector('.binanceChartStatus');
   try{
@@ -9173,8 +9178,6 @@ function chartRender(symbol, tf, hostOverride){
   // so 15m price action is not horizontally compressed.
   const visibleCount = tf==='1m' ? 180 : tf==='15m' ? 120 : tf==='1h' ? 160 : tf==='4h' ? 180 : 100;
   const candles=chartVisibleKlinesFor(r,tf);
-  const levels=chartLevelCandidates(r,tf,candles);
-  const zones=chartZoneObjects(r);
   host.dataset.tf=tf;
   host.querySelectorAll('.binanceTfBtn').forEach(b=>b.classList.toggle('active',b.dataset.tf===tf));
   if(!candles.length){ canvas.style.display='none'; wrap.innerHTML='<div class="binanceChartEmpty">No Binance candle data is available for this timeframe yet.</div>'; return; }
@@ -9183,20 +9186,13 @@ function chartRender(symbol, tf, hostOverride){
   const c=wrap.querySelector('canvas');
   const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));
   const rect=wrap.getBoundingClientRect(); const w=Math.max(300,rect.width), h=Math.max(240,rect.height);
-  // Skip expensive canvas work when candles, timeframe, overlays and dimensions
-  // are unchanged. This is common during timer ticks and non-price UI updates.
-  const firstCandle=candles[0], tailCandle=candles[candles.length-1];
-  const overlayKey=JSON.stringify([levels,zones,r.ema200_15,r.ema20015,r.ema200_15m,r.closeNow,r.correctionGuide?.ema200_15]);
-  const renderKey=[tf,Math.round(w),Math.round(h),dpr,candles.length,firstCandle?.[0],tailCandle?.[0],tailCandle?.[1],tailCandle?.[2],tailCandle?.[3],tailCandle?.[4],tailCandle?.[5],overlayKey].join('|');
-  if(host.dataset.chartRenderKey===renderKey && c.width===Math.round(w*dpr) && c.height===Math.round(h*dpr)) return;
-  host.dataset.chartRenderKey=renderKey;
   c.width=Math.round(w*dpr); c.height=Math.round(h*dpr); c.style.width=w+'px'; c.style.height=h+'px';
   const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
   ctx.fillStyle='#0d1724';ctx.fillRect(0,0,w,h);
   const pad={left:8,right:62,top:12,bottom:54}, volH=Math.min(72,h*.20), plotTop=pad.top, plotBottom=h-pad.bottom-volH;
   const opens=candles.map(k=>Number(k[1])), highs=candles.map(k=>Number(k[2])), lows=candles.map(k=>Number(k[3])), closes=candles.map(k=>Number(k[4])), vols=candles.map(k=>Number(k[5]));
   const cw=Math.max(2,(w-pad.left-pad.right)/candles.length*.68);
-  let minP=Math.min(...lows), maxP=Math.max(...highs);
+  let minP=Math.min(...lows), maxP=Math.max(...highs); const levels=chartLevelCandidates(r,tf,candles);
   levels.forEach(l=>{if(l.value>=minP*.985&&l.value<=maxP*1.015){minP=Math.min(minP,l.value);maxP=Math.max(maxP,l.value);}});
   const range=Math.max(maxP-minP,maxP*.0001); minP-=range*.05; maxP+=range*.05;
   const xFor=i=>pad.left+(w-pad.left-pad.right)*(i+.5)/candles.length;
@@ -9217,6 +9213,25 @@ function chartRender(symbol, tf, hostOverride){
   // This is independent of S/R, so a bearish structure can be shown before
   // the 15m EMA200 correction-confirmation rule is triggered.
   const structure=chartStructurePivots(candles);
+  const zones=chartZoneObjects(r);
+  // Skip expensive canvas drawing when the exact visible data and dimensions are unchanged.
+  // Hash all visible OHLCV/time values so an interior candle correction also invalidates the cache.
+  let candleHash=2166136261;
+  for(let i=0;i<candles.length;i++){
+    const row=candles[i]||[];
+    for(const value of [row[0],row[1],row[2],row[3],row[4],row[5],row[6]]){
+      const str=String(value??'');
+      for(let j=0;j<str.length;j++){ candleHash^=str.charCodeAt(j); candleHash=Math.imul(candleHash,16777619); }
+    }
+  }
+  const renderKey=[tf,w,h,dpr,candles.length,candleHash,JSON.stringify(levels),JSON.stringify(zones),String(r.ema200_15||''),String(r.ema70DistPct||'')].join('|');
+  if(host.dataset.chartRenderKey===renderKey && c.width===Math.round(w*dpr) && c.height===Math.round(h*dpr)){
+    const cfg=BINANCE_CHART_CFG[tf];
+    const lastCandle=candles[candles.length-1];
+    const lastTime=new Date(Number(lastCandle[6]||lastCandle[0]));
+    if(status) status.textContent=`Binance Futures • ${cfg.label} • ${candles.length} candles • Last ${chartFormatPrice(Number(lastCandle[4]))} • Updated ${lastTime.toLocaleTimeString()}`;
+    return;
+  }
   // Candles
   candles.forEach((k,i)=>{
     const x=xFor(i), o=opens[i], hi=highs[i], lo=lows[i], cl=closes[i], up=cl>=o;
@@ -9254,6 +9269,7 @@ function chartRender(symbol, tf, hostOverride){
   [0,Math.floor(candles.length/2),candles.length-1].forEach(i=>{const d=new Date(Number(candles[i][0]));ctx.fillText(d.toLocaleString(undefined,{month:'short',day:'numeric',hour:tf==='1d'?undefined:'2-digit',minute:tf==='1d'?undefined:'2-digit'}),xFor(i),h-10);});
   const cfg=BINANCE_CHART_CFG[tf];
   const lastTime=new Date(Number(candles[candles.length-1][6]||candles[candles.length-1][0]));
+  host.dataset.chartRenderKey=renderKey;
   status.textContent=`Binance Futures • ${cfg.label} • ${candles.length} candles • Last ${chartFormatPrice(last)} • Updated ${lastTime.toLocaleTimeString()}`;
   }catch(err){
     console.error('Chart render error', safeSymbol, tf, err);
@@ -9268,32 +9284,27 @@ function bindBinanceCharts(){
         const btn=ev.target.closest('.binanceTfBtn');
         if(btn){ ev.preventDefault(); chartRender(host.dataset.symbol,btn.dataset.tf,host); }
         const fit=ev.target.closest('.binanceChartAction[data-action="fit"]');
-        if(fit){ ev.preventDefault(); host.dataset.chartRenderKey=''; chartRender(host.dataset.symbol,host.dataset.tf||'4h',host); }
+        if(fit){ ev.preventDefault(); chartRender(host.dataset.symbol,host.dataset.tf||'4h',host); }
       });
     }
-    // Pass the existing host directly; chartRender avoids a document-wide lookup.
+    // The Binance Futures chart is displayed directly below the compact
+    // symbol/score/accumulation/exhaustion/trader-decision area.
     chartRender(host.dataset.symbol,host.dataset.tf||'4h',host);
   });
 }
-// One debounced resize owner. The chart render cache skips redraws when the
-// actual canvas dimensions have not changed.
-let binanceChartResizeFrame=0;
+let chartResizeFrame=0;
 window.addEventListener('resize',()=>{
-  if(binanceChartResizeFrame) cancelAnimationFrame(binanceChartResizeFrame);
-  binanceChartResizeFrame=requestAnimationFrame(()=>{
-    binanceChartResizeFrame=0;
+  if(chartResizeFrame) cancelAnimationFrame(chartResizeFrame);
+  chartResizeFrame=requestAnimationFrame(()=>{
+    chartResizeFrame=0;
     document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>{
       chartRender(host.dataset.symbol,host.dataset.tf||'4h',host);
     });
   });
 },{passive:true});
-document.addEventListener('toggle',ev=>{
-  const d=ev.target.closest?.('details.coinDetails'); if(!d||!d.open) return;
-  const host=d.querySelector('.binanceChartPanel[data-symbol]'); if(host) setTimeout(()=>chartRender(host.dataset.symbol,host.dataset.tf||'4h',host),30);
-},true);
-// Chart is outside Detailed Evidence, so resize it independently.
+// Chart is outside Detailed Evidence; render once after the initial layout settles.
 window.addEventListener('load',()=>{
-  setTimeout(()=>document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>chartRender(host.dataset.symbol,host.dataset.tf||'4h',host)),60);
+  requestAnimationFrame(()=>document.querySelectorAll('.binanceChartPanel[data-symbol]').forEach(host=>chartRender(host.dataset.symbol,host.dataset.tf||'4h',host)));
 });
 
 function calculateUnifiedMarketCycle(item){
@@ -10260,7 +10271,7 @@ function renderCards(results){
     const cycle=getCycleDisplay(r);
     const simPct=cycle.similarityPct;
     const cyclePhase=cycle.cyclePhase;
-    const threshold=parseInt(el.threshold.value,10)||4;
+    const threshold=Math.max(1,Math.min(6,parseInt(el.threshold.value,10)||4));
     const expl=explainBlowoff(r);
     const badge=r.score>=threshold?'<span class="blowBadge">🔥 Blowoff</span>':r.score===threshold-1?'<span class="potBadge">⚠ Potential</span>':'<span class="small" style="color:var(--muted)">normal</span>';
     const accBadge=accum.isAccum?`<span class="accBadge">✔ Accum ${accum.confidence}%</span>`:`<span class="small" style="color:var(--muted)">Accum ${accum.confidence}%</span>`;
@@ -10313,7 +10324,7 @@ function renderCards(results){
             <div class="coinName">${String(r.symbol||'').replace(/USDT$/i,'')}</div>
             <div class="coinTicker">${r.symbol}</div>
           </div>
-          <div><span class="coinScore">${r.score}/8</span> ${favoriteButtonHtml(r.symbol)} ${closeButtonHtml(r.symbol)}</div>
+          <div><span class="coinScore">${r.score}/6</span> ${favoriteButtonHtml(r.symbol)} ${closeButtonHtml(r.symbol)}</div>
         </div>
 
         <div class="compactSignals decisionOnly" style="margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:6px">
@@ -10375,7 +10386,7 @@ function renderCards(results){
           ${renderBearishStructureDetector(r)}
           ${renderSMCBreakerBlock(r)}
           ${renderMarketStructurePsychology(r)}
-          <div style="margin-top:7px">Blowoff: <strong>${r.score??0}/8</strong> • Top Stack: <strong>${r.topDetection?.score??0}/100</strong> • <strong>${r.expl?.label||'None'}</strong></div>
+          <div style="margin-top:7px">Blowoff: <strong>${r.score??0}/6</strong> • Top Stack: <strong>${r.topDetection?.score??0}/100</strong> • <strong>${r.expl?.label||'None'}</strong></div>
         </div>
 
         <div class="proRead" style="border-left:4px solid ${state.tone==='red'?'#ff5c5c':state.tone==='orange'?'#ff9f43':state.tone==='yellow'?'#ffd966':state.tone==='green'?'#2dd4bf':'#7edcff'};background:rgba(255,255,255,.025);padding:12px;border-radius:10px;margin-top:0">
@@ -10452,7 +10463,7 @@ function renderCards(results){
 
         <div class="recBox" style="margin-top:8px">
           15m accumulation ${a15}% • 1h ${a1h}% • 4h ${a4h}%<br>
-          4H volume ×${Number(r.volSpike4||0).toFixed(2)} • 15m RSI ${Math.round(r.rsi15||0)}${rsi15SessionTotal?` • RSI<50 ${rsi15Below50}/${rsi15SessionTotal} (${rsi15Below50Pct.toFixed(1)}%)`:''}${rsi4h1wTotal?` • 4H RSI<50 ${rsi4h1wBelow50}/${rsi4h1wTotal} (${rsi4h1wPct.toFixed(1)}%)`:''}${rsi8h1mTotal?` • 8H RSI<50 ${rsi8h1mBelow50}/${rsi8h1mTotal} (${rsi8h1mPct.toFixed(1)}%)`:''} • Blowoff ${r.score??0}/8 • ${r.expl?.label||'None'}<br>
+          4H volume ×${Number(r.volSpike4||0).toFixed(2)} • 15m RSI ${Math.round(r.rsi15||0)}${rsi15SessionTotal?` • RSI<50 ${rsi15Below50}/${rsi15SessionTotal} (${rsi15Below50Pct.toFixed(1)}%)`:''}${rsi4h1wTotal?` • 4H RSI<50 ${rsi4h1wBelow50}/${rsi4h1wTotal} (${rsi4h1wPct.toFixed(1)}%)`:''}${rsi8h1mTotal?` • 8H RSI<50 ${rsi8h1mBelow50}/${rsi8h1mTotal} (${rsi8h1mPct.toFixed(1)}%)`:''} • Blowoff ${r.score??0}/6 • ${r.expl?.label||'None'}<br>
           Correction Status: <strong>${cg.label||'🟢 NOT CONFIRMED / PRE-CORRECTION'}</strong> (${cg.confidence||0}%)<br>
           15m EMA200 stretch: ${ema200==null?'n/a':Number(ema200).toFixed(2)+'%'}<br>
           Funding: ${Number(r.fundingRate||0).toFixed(6)} • Peak drawdown: ${Number(r.dropPctFromPeak||0).toFixed(1)}%<br>
@@ -10783,7 +10794,7 @@ function buildTradingInterpretation(item){
         <div class="layerTitle"><span>🔥 2. PRE-CORRECTION — WARNING</span><span>Score ${preScore}/13</span></div>
         <div class="layerQuestion">Are exhaustion characteristics becoming dangerous?</div>
         <div class="layerValue">${warningText}</div>
-        <div class="layerMeta">Warning confidence ${preRisk}% • Blowoff score ${blowoffMatch}/8 • Reversal estimate ${expl.prob || 0}%</div>
+        <div class="layerMeta">Warning confidence ${preRisk}% • Blowoff score ${blowoffMatch}/6 • Reversal estimate ${expl.prob || 0}%</div>
       </div>
 
       <div class="layerCard support">
@@ -11371,7 +11382,7 @@ function commitMarketScanResults(nextResults){
   // Anti-flicker refresh: when the same symbols are already mounted, move/show/hide
   // existing nodes instead of rebuilding the entire result surface. This preserves
   // open evidence panels, chart canvases, chart timeframe, and scroll position.
-  const isMobile = window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
+  const isMobile = true; // renderResponsiveResults uses chart-enabled coin cards on every screen size.
   const patched = typeof fastPatchResultDOM === 'function' && fastPatchResultDOM(displayResults, isMobile);
   if(!patched){
     // A full render is only needed when the result shape changes (new/removed coins
@@ -11386,7 +11397,7 @@ function commitMarketScanResults(nextResults){
         const sym = String(r?.symbol || 'UNKNOWN').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
         const price = Number(r?.closeNow);
         const score = Number(r?.score);
-        return `<div class="card-panel" style="margin-top:10px"><strong>${sym}</strong><div class="small" style="margin-top:5px">Price: ${Number.isFinite(price)?price:'n/a'} • Blowoff: ${Number.isFinite(score)?score+'/8':'n/a'}</div><div class="small" style="margin-top:5px">Detailed renderer error: ${(renderErr?.message || renderErr).toString().replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}</div></div>`;
+        return `<div class="card-panel" style="margin-top:10px"><strong>${sym}</strong><div class="small" style="margin-top:5px">Price: ${Number.isFinite(price)?price:'n/a'} • Blowoff: ${Number.isFinite(score)?score+'/6':'n/a'}</div><div class="small" style="margin-top:5px">Detailed renderer error: ${(renderErr?.message || renderErr).toString().replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}</div></div>`;
       }).join('');
       if(el.cardView) el.cardView.innerHTML = fallback;
       if(el.tableView) el.tableView.innerHTML = fallback;
@@ -11803,7 +11814,8 @@ el.sensitivity.addEventListener('input', ()=>{ el.sensVal.innerText = el.sensiti
 
 </script>
 
-<footer class="small">Multi-TF accumulation detector + sensitivity + conditional alerts + long-term AI recommendation + short-term trade guidance. Long-term targets (upside) + safety levels included. Run from a local server to avoid CORS.</footer><style>
+<footer class="small">Multi-TF accumulation detector + sensitivity + conditional alerts + long-term AI recommendation + short-term trade guidance. Long-term targets (upside) + safety levels included. Run from a local server to avoid CORS.</footer>
+<style>
 .professional-read{border:1px solid rgba(127,127,127,.28);border-radius:12px;padding:14px;margin:12px 0;line-height:1.45}
 .professional-read .state{font-weight:800;font-size:1.08em;margin-bottom:6px}
 .professional-read .label{font-weight:700}
