@@ -988,6 +988,20 @@ body.authLocked{overflow:hidden}
       </div>
       <div class="controlGrid two" style="margin-top:10px">
         <div class="controlItem">
+          <label class="controlLabel">🧭 Unified Market-Cycle Map Filter — 4H</label>
+          <select id="unifiedCycle4hFilter">
+            <option value="ALL">All 4H Unified Market-Cycle Map Stages</option>
+            <option value="awareness">🟠 AWARENESS — Support / Accumulation</option>
+            <option value="markup">🟢 MARKUP — Expansion / Continuation</option>
+            <option value="distribution">🟠 RESISTANCE / DISTRIBUTION — Topping / Exhaustion</option>
+            <option value="markdown">🔵 PROFIT / MARKDOWN — Downtrend / Correction</option>
+            <option value="support">🔴 SUPPORT / RECOVERY — Defense / Reversal Watch</option>
+          </select>
+          <div class="dashboardHint">Independent 4H cycle filter. It uses completed 4H candles and does not change the existing 15m map, entry timing, or Final Decision Engine.</div>
+        </div>
+      </div>
+      <div class="controlGrid two" style="margin-top:10px">
+        <div class="controlItem">
           <label class="controlLabel">🔄 Reversal State Filter</label>
           <select id="reversalStateFilter">
             <option value="ALL">All Reversal States</option>
@@ -1335,6 +1349,7 @@ const el = {
   marketStructureFilter: document.getElementById('marketStructureFilter'),
   emaStructureFilter: document.getElementById('emaStructureFilter'),
   unifiedCycleFilter: document.getElementById('unifiedCycleFilter'),
+  unifiedCycle4hFilter: document.getElementById('unifiedCycle4hFilter'),
   reversalStateFilter: document.getElementById('reversalStateFilter'),
   smcBreakerFilter: document.getElementById('smcBreakerFilter'),
   smcDirectionFilter: document.getElementById('smcDirectionFilter'),
@@ -2903,6 +2918,10 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
         }
       }catch(e){ console.warn('Live ticker refresh failed for cached',sym,e.message); }
       cached.correctionGuide = getCorrectionGuide(cached);
+      // Backfill older in-memory cache entries when full 4H cycle history exists.
+      if(!cached.unifiedMarketCycle4h && Array.isArray(cached.k4hCycleBars)){
+        cached.unifiedMarketCycle4h = calculateUnifiedMarketCycle4H({k4h:cached.k4hCycleBars,closeNow:Number(cached.lastClosed4hClose||cached.closeNow),accumCombined:cached.accumCombined});
+      }
       cached.accumulationReversal = Array.isArray(cached.k4h) ? detectAccumulationDoubleTopReversal({
         k4h:cached.k4h, closeNow:Number(cached.k4h.at(-1)?.[4]||cached.closeNow), accumConfidence:Number(cached.accum4h?.confidence||0)
       }) : null;
@@ -3008,6 +3027,9 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
     const livePrice = livePriceRaw;
     const livePriceSource = String(opts.livePriceSource || liveTicker?.source || 'Binance ticker price');
     const nowMs = Date.now();
+    // The 4H cycle map uses completed candles only. Keep this full-history
+    // working array local to analysis; only its compact cycle result is stored.
+    const completedK4hCycleBars = (k4hFull||[]).filter(k=>Array.isArray(k) && Number.isFinite(Number(k?.[6])) && Number(k[6])<=nowMs);
     const closed4 = [...(k4hFull||[])].reverse().find(k=>Number(k?.[6])<=nowMs) || last4;
     const last4CloseTime = Number(last4?.[6]||0);
     const last4OpenTime = Number(last4?.[0]||0);
@@ -3268,6 +3290,14 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
       }),
       returnToNormal: detectReturnToNormal({ k4h, rsi4h, closeNow: close4 }, { sensitivity: sens })
     };
+
+    // Independent higher-timeframe cycle map. It is informational context only:
+    // existing 15m cycle, filters, entry logic and Final Decision Engine stay authoritative.
+    result.unifiedMarketCycle4h = calculateUnifiedMarketCycle4H({
+      k4h: completedK4hCycleBars,
+      closeNow: Number.isFinite(closed4Close) && closed4Close>0 ? closed4Close : close4,
+      accumCombined: result.accumCombined
+    });
 
     // Authoritative correction distance uses the live Binance price.
     // Candle-based 4H metrics above remain tied to the kline snapshot.
@@ -6551,6 +6581,13 @@ function unifiedCycleFilterMatches(r, filter){
   return getUnifiedCycleMapStage(u) === String(filter || '').toLowerCase();
 }
 
+function unifiedCycle4hFilterMatches(r,filter){
+  if(filter==='ALL') return true;
+  const u=r?.unifiedMarketCycle4h;
+  if(!u || u.authoritative===false || u.code==='ERROR' || u.code==='INSUFFICIENT_DATA') return false;
+  return getUnifiedCycleMapStage(u)===String(filter||'').toLowerCase();
+}
+
 function reversalStateFilterMatches(r, filter){
   if(filter==='ALL') return true;
   const item=r||{};
@@ -6650,6 +6687,11 @@ function filterResultsForDist(results) {
   const unifiedCycleFilter = el.unifiedCycleFilter ? el.unifiedCycleFilter.value : 'ALL';
   if (unifiedCycleFilter !== 'ALL') {
     filtered = filtered.filter(r => unifiedCycleFilterMatches(r, unifiedCycleFilter));
+  }
+  // Independent 4H map filter; it never reuses the 15m cycle object.
+  const unifiedCycle4hFilter = el.unifiedCycle4hFilter ? el.unifiedCycle4hFilter.value : 'ALL';
+  if (unifiedCycle4hFilter !== 'ALL') {
+    filtered = filtered.filter(r => unifiedCycle4hFilterMatches(r, unifiedCycle4hFilter));
   }
 
   // Dedicated Reversal State filter. This reads the exact same authoritative
@@ -6917,7 +6959,7 @@ function getActiveResultFilterSummary(){
   const labels=[];
   const fields=[
     ['correctionAuthorityFilter','Correction authority'],['biasFilter','Bias'],['marketStructureFilter','Unified Trend'],
-    ['emaStructureFilter','EMA'],['unifiedCycleFilter','Cycle Map'],['reversalStateFilter','Reversal'],
+    ['emaStructureFilter','EMA'],['unifiedCycleFilter','15m Cycle Map'],['unifiedCycle4hFilter','4H Cycle Map'],['reversalStateFilter','Reversal'],
     ['boxBaseFilter','Box Base'],['traderDecisionFilter','Trader Decision'],
     ['srTestFilter','S/R Test'],['fundingFilter','Funding'],['marketExhaustionFilter','Exhaustion'],
     ['hvdFilter','HVD'],['rsi15SessionFilter','15m RSI'],['rsi4h1wFilter','4H RSI'],
@@ -6942,7 +6984,7 @@ function updateResultFilterStatus(){
 }
 function resetAllResultFilters(){
   [
-    'correctionAuthorityFilter','biasFilter','marketStructureFilter','emaStructureFilter','unifiedCycleFilter',
+    'correctionAuthorityFilter','biasFilter','marketStructureFilter','emaStructureFilter','unifiedCycleFilter','unifiedCycle4hFilter',
     'reversalStateFilter','boxBaseFilter','traderDecisionFilter','srTestFilter',
     'fundingFilter','marketExhaustionFilter','hvdFilter','rsi15SessionFilter','rsi4h1wFilter',
     'rsi8h1mFilter','liquidityFilter','accumDoubleTopFilter','smcBreakerFilter','smcDirectionFilter'
@@ -7268,6 +7310,9 @@ if (el.emaStructureFilter) {
 }
 if (el.unifiedCycleFilter) {
   el.unifiedCycleFilter.addEventListener('change', () => { updateResultFilterStatus(); renderActiveView(true); });
+}
+if (el.unifiedCycle4hFilter) {
+  el.unifiedCycle4hFilter.addEventListener('change', () => { updateResultFilterStatus(); renderActiveView(true); });
 }
 if (el.reversalStateFilter) {
   el.reversalStateFilter.addEventListener('change', () => { updateResultFilterStatus(); renderActiveView(true); });
@@ -9915,6 +9960,70 @@ function calculateUnifiedMarketCycle(item){
   }
 }
 
+function calculateUnifiedMarketCycle4H(item){
+  const r=item||{};
+  try{
+    const raw=Array.isArray(r.k4h)?r.k4h:[];
+    const now=Date.now();
+    const bars=raw.filter(k=>Array.isArray(k) && Number.isFinite(Number(k[6])) && Number(k[6])<=now &&
+      [Number(k[1]),Number(k[2]),Number(k[3]),Number(k[4])].every(Number.isFinite));
+    const closes=bars.map(k=>Number(k[4]));
+    const highs=bars.map(k=>Number(k[2]));
+    const lows=bars.map(k=>Number(k[3]));
+    const price=Number(r.closeNow ?? closes.at(-1));
+    const insufficient=(message)=>({code:'INSUFFICIENT_DATA',phase:'INSUFFICIENT DATA',state:'⚪ 4H MARKET-CYCLE DATA INSUFFICIENT',confidence:0,authoritative:false,timeframe:'4H',trend:'UNKNOWN',momentum:'UNKNOWN',location:'UNKNOWN',reversal:'NOT ASSESSABLE',action:'Wait for enough completed 4H history.',reasons:[message],ema:{},structure:{},support:null,resistance:null,meta:{completedCandles:bars.length}});
+    if(closes.length<200 || !Number.isFinite(price) || price<=0){
+      return insufficient(`Need at least 200 completed 4H candles for a full EMA200-based cycle; received ${closes.length}.`);
+    }
+    const e14=ema(closes,14), e21=ema(closes,21), e50=ema(closes,50), e70=ema(closes,70), e200=ema(closes,200);
+    const vals=[e14,e21,e50,e70,e200];
+    if(!vals.every(v=>Number.isFinite(v)&&v>0)) return insufficient('4H EMA history is incomplete; the map is not classified.');
+    const aboveAll=vals.every(v=>price>v), belowAll=vals.every(v=>price<v);
+    const bullishStack=e14>e21&&e21>e50&&e50>e70&&e70>e200;
+    const bearishStack=e14<e21&&e21<e50&&e50<e70&&e70<e200;
+    const swingHighs=[], swingLows=[];
+    // Confirmed 3-left/3-right pivots only; no unfinished right-side swings.
+    for(let i=3;i<bars.length-3;i++){
+      const h=highs[i], l=lows[i];
+      if(highs.slice(i-3,i).every(v=>h>v) && highs.slice(i+1,i+4).every(v=>h>=v)) swingHighs.push({i,price:h});
+      if(lows.slice(i-3,i).every(v=>l<v) && lows.slice(i+1,i+4).every(v=>l<=v)) swingLows.push({i,price:l});
+    }
+    const last2=(a)=>a.slice(-2);
+    const sh=last2(swingHighs), sl=last2(swingLows);
+    const hh=sh.length===2&&sh[1].price>sh[0].price?1:0;
+    const lh=sh.length===2&&sh[1].price<sh[0].price?1:0;
+    const hl=sl.length===2&&sl[1].price>sl[0].price?1:0;
+    const ll=sl.length===2&&sl[1].price<sl[0].price?1:0;
+    const bullishStructure=hh>0&&hl>0, bearishStructure=lh>0&&ll>0;
+    const window=bars.slice(-40);
+    const peak=Math.max(...window.map(k=>Number(k[2])));
+    const trough=Math.min(...window.map(k=>Number(k[3])));
+    const drawdown=peak>0?((price/peak)-1)*100:0;
+    const recoveryFromLow=trough>0?((price/trough)-1)*100:0;
+    const rsi=rsiFromCloses(closes,14);
+    const trendAdvance=closes.length>=8 && closes.at(-1)>closes.at(-8);
+    const trendDecline=closes.length>=8 && closes.at(-1)<closes.at(-8);
+    const rejectionFromHigh=peak>0 && ((peak-price)/peak)*100>=2.5;
+    const support=Math.min(...lows.slice(-20));
+    const resistance=Math.max(...highs.slice(-20));
+    const nearSupport=support>0&&Math.abs((price/support)-1)<=0.025;
+    const nearResistance=resistance>0&&Math.abs((resistance/price)-1)<=0.025;
+    let phase='NORMAL / TRENDING',code='TRENDING',state='⚪ 4H NEUTRAL TREND',tone='neutral',trend='MIXED';
+    const reasons=[];
+    if(bullishStack&&aboveAll&&(bullishStructure||trendAdvance)){phase='MARKUP';code='MARKUP';state='🟢 4H MARKUP / EXPANSION';tone='green';trend='BULLISH';reasons.push('Completed 4H candles show bullish EMA14/21/50/70/200 alignment and price above the full EMA stack.');reasons.push(bullishStructure?'Confirmed 4H swing structure shows higher-high and higher-low.':'Recent completed 4H closes continue advancing; swing-pivot confirmation is still developing.');}
+    else if(bearishStack&&belowAll&&(bearishStructure||drawdown<=-5||trendDecline)){phase='MARKDOWN / POST-TOP';code='MARKDOWN_POST_TOP';state='🔴 4H MARKDOWN / POST-TOP';tone='red';trend='BEARISH';reasons.push('Completed 4H candles show bearish EMA14/21/50/70/200 alignment and price below the full EMA stack.');reasons.push('Downside structure or declining completed closes supports the markdown classification.');}
+    else if(nearResistance&&(lh||(rsi>=75&&rejectionFromHigh))&&!belowAll){phase='DISTRIBUTION';code='DISTRIBUTION';state='🟠 4H RESISTANCE / DISTRIBUTION';tone='orange';trend='BEARISH RISK';reasons.push('Price is near the recent 4H resistance zone with lower-high or overbought rejection evidence.');}
+    else if(drawdown<=-5){phase='CORRECTION DEVELOPING';code='CORRECTION_DEVELOPING';state='🟠 4H CORRECTION DEVELOPING';tone='orange';trend='BEARISH / CORRECTING';reasons.push(`Price is ${Math.abs(drawdown).toFixed(2)}% below the recent 40-candle 4H high; full bearish alignment is not yet established.`);}
+    else if(hl||nearSupport||recoveryFromLow>=4){phase='ACCUMULATION / RE-ACCUMULATION';code='ACCUMULATION';state='🟢 4H SUPPORT / ACCUMULATION WATCH';tone='green';trend='RECOVERING';reasons.push('4H support, higher-low, or recovery-from-low evidence is present; bullish trend confirmation is still required.');}
+    else {reasons.push('4H EMA stack and confirmed swing structure are mixed; no dominant cycle phase is established.');}
+    const confidence=Math.max(35,Math.min(95,Math.round(45+(bullishStack||bearishStack?18:0)+(aboveAll||belowAll?10:0)+(bullishStructure||bearishStructure?12:0)+(nearSupport||nearResistance?5:0))));
+    const momentum=rsi>=70?'OVERBOUGHT':rsi<=30?'OVERSOLD':'NORMAL';
+    const location=nearResistance?'NEAR RESISTANCE':nearSupport?'NEAR SUPPORT':'BETWEEN STRUCTURAL LEVELS';
+    const action=phase==='MARKUP'?'4H bullish cycle: favor patient pullbacks that hold structure; 15m execution confirmation is still required.':phase.includes('MARKDOWN')?'4H bearish cycle: avoid assuming a dip is a buy; wait for structural recovery or a failed bounce.':phase==='CORRECTION DEVELOPING'?'4H correction is developing, not a confirmed reversal; wait for completed-candle structure.':phase==='DISTRIBUTION'?'4H resistance risk is elevated; wait for acceptance above resistance or confirmed rejection.':'4H cycle is transitional; use the 15m map for execution context without treating it as higher-timeframe confirmation.';
+    return {code,phase,state,confidence,tone,trend,momentum,location,reversal:'NOT CONFIRMED',action,reasons,authoritative:true,timeframe:'4H',correctionCode:code,correctionConfirmed:phase==='MARKDOWN / POST-TOP',recoveryConfirmed:false,ema:{ema14:e14,ema21:e21,ema50:e50,ema70:e70,ema200:e200,aboveAll,belowAll,bullishStack,bearishStack},structure:{hh,hl,lh,ll,bullishStructure,bearishStructure},support:Number.isFinite(support)?support:null,resistance:Number.isFinite(resistance)?resistance:null,meta:{price,rsi4h:rsi,drawdown:Number(drawdown.toFixed(2)),recoveryFromLow:Number(recoveryFromLow.toFixed(2)),completedCandles:bars.length,nearSupport,nearResistance}};
+  }catch(err){return {code:'ERROR',phase:'UNKNOWN',state:'⚪ 4H MARKET-CYCLE UNAVAILABLE',confidence:0,authoritative:false,timeframe:'4H',trend:'UNKNOWN',momentum:'UNKNOWN',location:'UNKNOWN',reversal:'NOT ASSESSABLE',action:'Use the existing 15m map and independent detectors until the 4H cycle calculation recovers.',reasons:[`4H Unified Market-Cycle error: ${err.message}`],ema:{},structure:{},support:null,resistance:null,meta:{}};}
+}
+
 function getUnifiedCycleMapStage(u){
   const phase=String(u?.phase||'').toUpperCase();
   const correction=String(u?.correctionCode||u?.correctionStage||'').toUpperCase();
@@ -9938,7 +10047,7 @@ function getUnifiedCycleMapStage(u){
   return 'awareness';
 }
 
-function renderUnifiedCycleMap(u){
+function renderUnifiedCycleMap(u,timeframe='15M'){
   const active=getUnifiedCycleMapStage(u);
   const stages=[
     {id:'awareness',icon:'🟠',title:'AWARENESS',sub:'Support / Accumulation',tone:'#ff8a4c'},
@@ -9967,8 +10076,8 @@ function renderUnifiedCycleMap(u){
   return `<div style="margin-top:10px;padding:11px;border:1px solid rgba(255,255,255,.09);border-radius:14px;background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.018));overflow:hidden">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
       <div>
-        <div style="font-size:14px;font-weight:950">🧭 UNIFIED MARKET-CYCLE MAP</div>
-        <div class="small" style="margin-top:3px">Screenshot-aligned cycle path • current scanner phase is highlighted</div>
+        <div style="font-size:14px;font-weight:950">🧭 UNIFIED MARKET-CYCLE MAP — ${String(timeframe||'15M').toUpperCase()}</div>
+        <div class="small" style="margin-top:3px">${String(timeframe||'15M').toUpperCase()} completed-candle cycle path • current phase is highlighted</div>
       </div>
       <div style="font-size:11px;font-weight:950;color:${activeStage.tone};padding:5px 8px;border-radius:999px;border:1px solid ${activeStage.tone}66;background:${activeStage.tone}12">CURRENT: ${activeStage.title}</div>
     </div>
@@ -10435,6 +10544,17 @@ function renderBoxBaseFound(item){
 }
 window.renderBoxBaseFound=renderBoxBaseFound;
 
+function unifiedCycleAlignment15m4h(u15,u4){
+  if(!u15||!u4||u15.authoritative===false||u4.authoritative===false) return {label:'INSUFFICIENT / MIXED DATA',tone:'#9fb3cc',detail:'One or both timeframe maps do not have enough reliable completed-candle data.'};
+  const s15=getUnifiedCycleMapStage(u15), s4=getUnifiedCycleMapStage(u4);
+  const bullish=s=>s==='markup', bearish=s=>s==='markdown'||s==='distribution';
+  if(bullish(s15)&&bullish(s4)) return {label:'BULLISH ALIGNMENT',tone:'#2dd4bf',detail:'Both 15m and 4H maps show markup. Still wait for the Final Decision Engine and 15m entry confirmation.'};
+  if(bearish(s15)&&bearish(s4)) return {label:'BEARISH ALIGNMENT',tone:'#ff5c5c',detail:'Both maps show markdown or distribution risk. This is directional context, not an automatic short entry.'};
+  if(bullish(s15)&&bearish(s4)) return {label:'15M BULLISH / 4H BEARISH',tone:'#ff9f43',detail:'Short-term bullish move is against the broader 4H weakness; treat it as a possible bounce until 4H structure improves.'};
+  if(bearish(s15)&&bullish(s4)) return {label:'15M BEARISH / 4H BULLISH',tone:'#4da3ff',detail:'15m weakness is occurring inside a broader bullish 4H cycle; it may be a correction, not necessarily a full trend reversal.'};
+  return {label:'TIMEFRAMES MIXED / TRANSITIONAL',tone:'#d6b45c',detail:'The maps are not fully aligned. Avoid forcing a directional conclusion; wait for clearer structure.'};
+}
+
 function renderUnifiedMarketCycle(item){
   const r=item||{};
   let u=r.unifiedMarketCycle;
@@ -10443,12 +10563,32 @@ function renderUnifiedMarketCycle(item){
   if(!u || u.code==='ERROR' || u.state==='⚪ MARKET-CYCLE UNAVAILABLE') u=calculateUnifiedMarketCycle(r);
   const tone=u.tone==='red'?'#ff5c5c':u.tone==='orange'?'#ff9f43':u.tone==='green'?'#2dd4bf':'#7edcff';
   const e=u.ema||{}, st=u.structure||{}, m=u.meta||{};
+  let u4=r.unifiedMarketCycle4h;
+  if(!u4 || u4.code==='ERROR') u4={code:'INSUFFICIENT_DATA',phase:'INSUFFICIENT DATA',state:'⚪ 4H MAP NOT AVAILABLE',confidence:0,authoritative:false,trend:'UNKNOWN',reasons:['4H map is not available in this saved result. Run a fresh analysis to calculate it.'],ema:{},structure:{},meta:{}};
+  const align=unifiedCycleAlignment15m4h(u,u4);
+  const e4=u4.ema||{}, st4=u4.structure||{};
   const fmt=v=>Number.isFinite(Number(v))?(Number(v)<1?Number(v).toPrecision(7):Number(v).toFixed(6)):'—';
   return `<div class="recBox" style="margin-top:10px;border-left:4px solid ${tone};background:rgba(255,255,255,.035)">
     <div style="font-size:16px;font-weight:950">🧭 UNIFIED MARKET-CYCLE — ${u.confidence||0}%</div>
     <div style="font-size:19px;font-weight:950;color:${tone};margin-top:3px">${u.state||'⚪ UNKNOWN'}</div>
-    ${renderUnifiedCycleMap(u)}
-    <div style="margin-top:9px"><strong>Trend:</strong> ${u.trend||'—'} • <strong>Momentum:</strong> ${u.momentum||'—'} • <strong>Location:</strong> ${u.location||'—'}</div>
+    ${renderUnifiedCycleMap(u,'15M')}
+    <div style="margin-top:10px;padding:10px;border:1px solid ${align.tone}66;border-radius:11px;background:rgba(255,255,255,.025)">
+      <div style="font-size:12px;font-weight:950;color:${align.tone}">🔀 15M ↔ 4H CYCLE COMPARISON: ${align.label}</div>
+      <div class="small" style="margin-top:4px">${align.detail}</div>
+    </div>
+    <div style="margin-top:10px;padding:10px;border:1px solid rgba(255,255,255,.10);border-radius:12px;background:rgba(255,255,255,.02)">
+      <div style="font-size:15px;font-weight:950">🧭 UNIFIED MARKET-CYCLE — 4H • ${u4.confidence||0}%</div>
+      <div style="font-size:17px;font-weight:950;color:${u4.tone==='red'?'#ff5c5c':u4.tone==='orange'?'#ff9f43':u4.tone==='green'?'#2dd4bf':'#9fb3cc'};margin-top:3px">${u4.state||'⚪ UNKNOWN'}</div>
+      ${u4.authoritative===false?`<div class="small" style="margin-top:8px;padding:9px;border:1px solid rgba(255,255,255,.10);border-radius:9px;color:var(--muted)">${(u4.reasons||[]).join(' ')||'The 4H cycle cannot be classified yet.'}</div>`:renderUnifiedCycleMap(u4,'4H')}
+      <div style="margin-top:7px"><strong>Trend:</strong> ${u4.trend||'—'} • <strong>Momentum:</strong> ${u4.momentum||'—'} • <strong>Location:</strong> ${u4.location||'—'}</div>
+      <div style="margin-top:4px"><strong>EMA structure:</strong> ${e4.bearishStack?'🔴 Bearish aligned':e4.bullishStack?'🟢 Bullish aligned':'🟡 Mixed / transitional'} • Price ${e4.belowAll?'below all major EMAs':e4.aboveAll?'above all major EMAs':'between EMA layers'}</div>
+      <div class="small" style="margin-top:4px">EMA14 ${fmt(e4.ema14)} • EMA21 ${fmt(e4.ema21)} • EMA50 ${fmt(e4.ema50)} • EMA70 ${fmt(e4.ema70)} • EMA200 ${fmt(e4.ema200)}</div>
+      <div style="margin-top:4px"><strong>Structure:</strong> HH ${st4.hh||0} • HL ${st4.hl||0} • LH ${st4.lh||0} • LL ${st4.ll||0}</div>
+      <div style="margin-top:4px"><strong>Support:</strong> ${fmt(u4.support)} • <strong>Resistance:</strong> ${fmt(u4.resistance)}</div>
+      <div class="small" style="margin-top:6px"><strong>4H evidence:</strong> ${(u4.reasons||[]).slice(0,4).join(' • ')||'No 4H evidence available.'}</div>
+      <div class="small" style="margin-top:6px;color:var(--muted)">4H map uses completed 4H candles only. It is a higher-timeframe context map, not a replacement for the Final Decision Engine or 15m entry confirmation.</div>
+    </div>
+    <div style="margin-top:9px"><strong>15M Trend:</strong> ${u.trend||'—'} • <strong>Momentum:</strong> ${u.momentum||'—'} • <strong>Location:</strong> ${u.location||'—'}</div>
     <div style="margin-top:4px"><strong>Correction authority:</strong> ${u.correctionStage||'—'}${u.recoveryConfirmed?' • 🟣 Recovery state active':''}</div>
     <div style="margin-top:4px"><strong>Reversal:</strong> ${u.reversal||'—'}</div>
     <div style="margin-top:6px"><strong>EMA structure:</strong> ${e.bearishStack?'🔴 Bearish aligned':e.bullishStack?'🟢 Bullish aligned':'🟡 Mixed / transitional'} • Price ${e.belowAll?'below all major EMAs':e.aboveAll?'above all major EMAs':'between EMA layers'}</div>
@@ -11565,7 +11705,7 @@ function commitMarketScanResults(nextResults){
     try {
       const ids = [
         'correctionAuthorityFilter','biasFilter','traderDecisionFilter','fundingFilter','marketExhaustionFilter',
-        'hvdFilter','rsi15SessionFilter','rsi4h1wFilter','rsi8h1mFilter','liquidityFilter','marketStructureFilter','emaStructureFilter','unifiedCycleFilter',
+        'hvdFilter','rsi15SessionFilter','rsi4h1wFilter','rsi8h1mFilter','liquidityFilter','marketStructureFilter','emaStructureFilter','unifiedCycleFilter','unifiedCycle4hFilter',
         'accumDoubleTopFilter','smcBreakerFilter','smcDirectionFilter','boxBaseFilter'
       ];
       const active = ids.some(id => {
