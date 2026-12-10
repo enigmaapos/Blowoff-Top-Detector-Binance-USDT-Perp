@@ -715,6 +715,37 @@ body.authLocked{overflow:hidden}
 .binanceChartPanel{width:100%;min-width:0}
 .binanceChartCanvasWrap{width:100%;min-width:0;overflow:hidden}
 </style>
+
+<style id="simple-dashboard-ui">
+.controlDashboard{padding:clamp(10px,2vw,16px)}
+.controlHeader{gap:10px;align-items:center}
+.controlHeaderSub{max-width:720px;line-height:1.45}
+.controlDashboard .controlSection{margin-top:10px!important}
+.controlDashboard .controlSectionTitle{font-size:14px}
+.controlDashboard .dashboardHint{line-height:1.4}
+.simpleAdvancedGroup{margin-top:10px;border:1px solid rgba(159,179,204,.16);border-radius:12px;background:rgba(255,255,255,.018);overflow:hidden}
+.simpleAdvancedGroup>summary{cursor:pointer;list-style:none;padding:13px 14px;font-weight:800;display:flex;align-items:center;justify-content:space-between;gap:12px;user-select:none}
+.simpleAdvancedGroup>summary::-webkit-details-marker{display:none}
+.simpleAdvancedGroup>summary:after{content:"＋";font-size:18px;color:var(--muted);flex:0 0 auto}
+.simpleAdvancedGroup[open]>summary:after{content:"−"}
+.simpleAdvancedGroup>summary:hover{background:rgba(255,255,255,.035)}
+.simpleAdvancedBody{padding:0 10px 10px}
+.simpleAdvancedBody>.controlSection:first-child{margin-top:0!important}
+.simpleAdvancedGroup .controlSection{box-shadow:none}
+.scannerZone{margin-top:10px!important}
+.scannerZone .controlSectionTitle{font-size:15px}
+.filtersZone .controlSectionTitle{margin-top:0!important}
+#cardView>.coinCard{border-radius:13px}
+.coinDetails>summary,.traderDecisionDetails>summary{padding:10px 12px}
+@media(max-width:680px){
+ .controlHeader{align-items:flex-start;flex-direction:column}
+ .simpleAdvancedGroup>summary{padding:12px}
+ .simpleAdvancedBody{padding:0 7px 8px}
+ .controlDashboard .controlSection{padding:11px}
+ .scannerZone .controlGrid.two{grid-template-columns:minmax(0,1fr)}
+}
+</style>
+
 </head>
 <body class="authLocked">
 <div id="authScreen"><div class="authCard">
@@ -777,6 +808,7 @@ body.authLocked{overflow:hidden}
       </div>
 
 
+    </div> <!-- close Scan Configuration section -->
 
     <div class="controlSection controlZone timeframeZone">
       <div class="controlSectionTitle"><span>📊</span> 2 · Multi-Timeframe Accumulation</div>
@@ -12740,6 +12772,74 @@ el.sensitivity.addEventListener('input', ()=>{ el.sensVal.innerText = el.sensiti
   }
 })();
 </script>
+
+<script id="simple-dashboard-ui-init">
+(function(){
+  function initSimpleDashboard(){
+    const dashboard = document.querySelector('.controlDashboard');
+    if(!dashboard || dashboard.dataset.simpleUiReady === '1') return;
+    dashboard.dataset.simpleUiReady = '1';
+
+    const sections = Array.from(dashboard.querySelectorAll(':scope > .controlSection'));
+    const config = sections.find(x => x.classList.contains('scanConfigZone'));
+    const timeframes = sections.find(x => x.classList.contains('timeframeZone'));
+    const alerts = sections.find(x => x.classList.contains('alertZone'));
+    const filters = sections.find(x => x.classList.contains('filtersZone'));
+    const scanner = sections.find(x => x.classList.contains('scannerZone'));
+
+    function makeGroup(id, title, description, nodes){
+      const existing = document.getElementById(id);
+      if(existing) return existing;
+      const details = document.createElement('details');
+      details.className = 'simpleAdvancedGroup';
+      details.id = id;
+      const summary = document.createElement('summary');
+      summary.textContent = title;
+      summary.setAttribute('aria-label', title);
+      const body = document.createElement('div');
+      body.className = 'simpleAdvancedBody';
+      if(description){
+        const note = document.createElement('div');
+        note.className = 'dashboardHint';
+        note.style.margin = '0 3px 10px';
+        note.textContent = description;
+        body.appendChild(note);
+      }
+      details.append(summary, body);
+      const anchor = nodes.find(Boolean);
+      if(anchor && anchor.parentNode) anchor.parentNode.insertBefore(details, anchor);
+      nodes.filter(Boolean).forEach(node => body.appendChild(node));
+      return details;
+    }
+
+    // Keep the frequently used symbol search and scan actions visible.
+    if(scanner && config && timeframes && alerts){
+      makeGroup(
+        'simpleAdvancedScanSettings',
+        '⚙ Advanced Scan Settings',
+        'Optional settings for scan size, refresh timing, accumulation timeframes and alerts. Existing values and behavior are preserved.',
+        [config, timeframes, alerts]
+      );
+    }
+    // Keep the result area clean; all existing filters remain available on demand.
+    if(filters){
+      makeGroup(
+        'simpleAdvancedResultFilters',
+        '🎛 Advanced Result Filters',
+        'Open only when you need detailed sorting or multi-timeframe filters. These remain local filters and do not start a new Binance scan.',
+        [filters]
+      );
+    }
+  }
+
+  if(document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', initSimpleDashboard, {once:true});
+  }else{
+    initSimpleDashboard();
+  }
+})();
+</script>
+
 </body>
 </html>
 
