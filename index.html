@@ -10192,7 +10192,7 @@ function renderUnifiedCycleMap(u,timeframe='15M'){
    cycle engine remains authoritative while this detector describes the
    specific "box/base" geometry seen on the chart.
    ========================================================== */
-function calculateBoxBaseFound(item){
+function calculateBoxBaseFoundUncached(item){
   try{
     const r=item||{};
     const raw=Array.isArray(r.k15m)?r.k15m:[];
@@ -10615,7 +10615,80 @@ function calculateBoxBaseFound(item){
     };
   }
 }
+// One shared Box Base result per scanned symbol snapshot. All map rows and
+// the standalone Box Base panel read this same result; no duplicate detector
+// passes or additional market-data requests are introduced.
+const boxBaseSharedCache = new WeakMap();
+function calculateBoxBaseFound(item){
+  if(!item || typeof item!=='object') return calculateBoxBaseFoundUncached(item||{});
+  const bars=Array.isArray(item.k15m)?item.k15m:[];
+  const last=bars.length?bars[bars.length-1]:null;
+  const now=new Date(); now.setHours(8,0,0,0);
+  if(now.getTime()>Date.now()) now.setDate(now.getDate()-1);
+  const signature=[bars.length,Number(last?.[0]||0),Number(last?.[6]||0),Number(last?.[4]||0),now.getTime()].join('|');
+  const cached=boxBaseSharedCache.get(item);
+  if(cached&&cached.signature===signature) return cached.value;
+  const value=calculateBoxBaseFoundUncached(item);
+  boxBaseSharedCache.set(item,{signature,value});
+  return value;
+}
 window.calculateBoxBaseFound=calculateBoxBaseFound;
+
+// Compare the ONE 15M Box Base with each existing Unified Market-Cycle map.
+// The higher timeframe does not calculate another box: it only confirms,
+// conflicts with, or remains neutral toward the shared 15M box direction.
+function getBoxBaseCycleCheck(boxBase,cycle,timeframe){
+  if(!cycle || cycle.authoritative===false || cycle.code==='ERROR' || cycle.code==='INSUFFICIENT_DATA')
+    return {status:'DATA INSUFFICIENT',tone:'#9fb3cc',detail:`${timeframe} cycle data is not authoritative yet.`};
+  const b=boxBase||{}, meta=b.meta||{}, structure=b.structure||{}, breakout=b.breakout||{};
+  const code=String(b.code||'').toUpperCase();
+  let boxDirection='';
+  if(breakout.detected && (breakout.direction==='UP'||breakout.direction==='DOWN')) boxDirection=breakout.direction;
+  else if(/(?:UP)$/.test(code)) boxDirection='UP';
+  else if(/(?:DOWN)$/.test(code)) boxDirection='DOWN';
+  else if(meta.bullishTrend || (meta.emaBull && Number(structure.hl||0)+Number(structure.hh||0)>0)) boxDirection='UP';
+  else if(meta.bearishTrend || (Number(structure.lh||0)+Number(structure.ll||0)>0 && !meta.bullishTrend)) boxDirection='DOWN';
+
+  const phase=String(cycle.phase||'').toUpperCase();
+  const trend=String(cycle.trend||'').toUpperCase();
+  const ema=cycle.ema||{};
+  const cycleBull=trend.includes('BULLISH') || phase==='MARKUP' || phase.includes('ACCUMULATION') || phase.includes('RECOVERY') || !!ema.bullishStack;
+  const cycleBear=trend.includes('BEARISH') || phase.includes('MARKDOWN') || phase.includes('DISTRIBUTION') || phase.includes('CORRECTION') || !!ema.bearishStack;
+  if(!boxDirection){
+    if(code==='FORMING'||code==='SESSION_START'||code==='NONE') return {status:'BOX FORMING / NO DIRECTION',tone:'#9fb3cc',detail:'The shared 15M box has not produced a directional breakout or reliable directional bias.'};
+    return {status:'NEUTRAL — WAIT',tone:'#d6b45c',detail:'The shared box has no clear directional bias to confirm against this cycle.'};
+  }
+  const wantBull=boxDirection==='UP';
+  if((wantBull&&cycleBull)||(!wantBull&&cycleBear)){
+    const confirmed=!!breakout.detected && !!breakout.held;
+    return {status:confirmed?'DIRECTION CONFIRMED':'DIRECTION ALIGNED',tone:'#2dd4bf',detail:`${timeframe} ${cycle.phase||cycle.trend||'cycle'} agrees with the shared ${boxDirection==='UP'?'bullish':'bearish'} Box Base direction${confirmed?'; breakout hold is also detected':' ; this is context alignment, not a confirmed breakout'}.`};
+  }
+  if((wantBull&&cycleBear)||(!wantBull&&cycleBull))
+    return {status:'CONFLICT — COUNTER-CYCLE',tone:'#ff9f43',detail:`The shared ${boxDirection==='UP'?'bullish':'bearish'} Box Base direction conflicts with ${timeframe} ${cycle.phase||cycle.trend||'cycle'}; treat it as counter-trend, not multi-timeframe confirmation.`};
+  return {status:'NEUTRAL — NOT CONFIRMED',tone:'#d6b45c',detail:`${timeframe} cycle is mixed and does not yet confirm the shared ${boxDirection==='UP'?'bullish':'bearish'} Box Base direction.`};
+}
+
+function renderBoxBaseCycleConfirmation(r,u15,u4){
+  const b=calculateBoxBaseFound(r||{});
+  const checks=[
+    ['15M',u15],['4H',u4],['8H',r?.unifiedMarketCycle8h],
+    ['12H',r?.unifiedMarketCycle12h],['1D',r?.unifiedMarketCycle1d]
+  ];
+  const rows=checks.map(([tf,cycle])=>{
+    const c=getBoxBaseCycleCheck(b,cycle,tf);
+    return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px 0;border-top:1px solid rgba(255,255,255,.08)">
+      <div style="min-width:42px;font-weight:950">${tf}</div>
+      <div style="flex:1"><div style="font-size:12px;font-weight:950;color:${c.tone}">${c.status}</div><div class="small" style="margin-top:3px;color:var(--muted)">${c.detail}</div></div>
+    </div>`;
+  }).join('');
+  const box=b.box||{};
+  return `<div style="margin-top:10px;padding:11px;border:1px solid rgba(255,255,255,.12);border-radius:12px;background:rgba(255,255,255,.025)">
+    <div style="font-size:14px;font-weight:950">📦 ONE BOX BASE — MULTI-TIMEFRAME CYCLE CONFIRMATION</div>
+    <div class="small" style="margin-top:4px;color:var(--muted)">Single shared 15M box: ${Number.isFinite(Number(box.high))?Number(box.high).toPrecision(8):'—'} high / ${Number.isFinite(Number(box.low))?Number(box.low).toPrecision(8):'—'} low • ${b.state||'Box status unavailable'}</div>
+    ${rows}
+    <div class="small" style="margin-top:7px;color:var(--muted)">Each timeframe checks its own existing cycle direction against this same box. Alignment is not a trade entry; a breakout still requires completed-candle acceptance and the Final Decision Engine.</div>
+  </div>`;
+}
 
 function renderBoxBaseFound(item){
   const b=calculateBoxBaseFound(item||{}), box=b.box||{}, st=b.structure||{}, br=b.breakout||{}, ex=b.expansion||{}, m=b.meta||{};
@@ -10709,6 +10782,7 @@ function renderUnifiedMarketCycle(item){
     ${renderHigherCyclePanel(r,'8H')}
     ${renderHigherCyclePanel(r,'12H')}
     ${renderHigherCyclePanel(r,'1D')}
+    ${renderBoxBaseCycleConfirmation(r,u,u4)}
     <div style="margin-top:9px"><strong>15M Trend:</strong> ${u.trend||'—'} • <strong>Momentum:</strong> ${u.momentum||'—'} • <strong>Location:</strong> ${u.location||'—'}</div>
     <div style="margin-top:4px"><strong>Correction authority:</strong> ${u.correctionStage||'—'}${u.recoveryConfirmed?' • 🟣 Recovery state active':''}</div>
     <div style="margin-top:4px"><strong>Reversal:</strong> ${u.reversal||'—'}</div>
