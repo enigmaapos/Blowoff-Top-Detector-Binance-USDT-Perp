@@ -762,7 +762,15 @@ body.authLocked{overflow:hidden}
   .analysisCategoryState{font-size:10px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
   .analysisCategoryJump{padding:7px 9px;font-size:10px;white-space:nowrap}
   .analysisCategoryNote{padding:9px 11px;color:var(--muted);font-size:10px;line-height:1.4}
-  @media(max-width:420px){.analysisCategoryRow{grid-template-columns:minmax(0,1fr)}.analysisCategoryJump{width:100%}}
+  .analysisCategoryRow.is-selected{border-color:rgba(126,220,255,.55);background:rgba(126,220,255,.08)}
+  .analysisCategoryJump.is-selected{border-color:rgba(126,220,255,.55);color:#dff7ff}
+  #selectedAnalysisBar{display:none;align-items:center;justify-content:space-between;gap:10px;margin:12px 0;padding:11px 12px;border:1px solid rgba(126,220,255,.28);border-radius:11px;background:rgba(126,220,255,.06)}
+  #selectedAnalysisBar.is-active{display:flex}
+  #selectedAnalysisBar .selectedAnalysisMeta{min-width:0;font-size:12px;line-height:1.45}
+  #selectedAnalysisBar .selectedAnalysisMeta small{display:block;color:var(--muted);font-size:10px}
+  #cardView .coinCard.analysis-card-hidden{display:none!important}
+  #cardView .analysisSelectionEmpty{padding:18px 14px;margin:10px 0;border:1px dashed rgba(126,220,255,.25);border-radius:12px;color:var(--muted);text-align:center;font-size:12px;line-height:1.5}
+  @media(max-width:420px){.analysisCategoryRow{grid-template-columns:minmax(0,1fr)}.analysisCategoryJump{width:100%}#selectedAnalysisBar{align-items:stretch;flex-direction:column}}
 </style>
 
 </head>
@@ -1365,6 +1373,10 @@ body.authLocked{overflow:hidden}
   </div>
 <div id="tableView"></div>
   <div id="analysisCategoryGroups" aria-label="Results grouped by analysis category"></div>
+  <div id="selectedAnalysisBar" aria-live="polite">
+    <div class="selectedAnalysisMeta"><strong id="selectedAnalysisTitle">No coin selected</strong><small id="selectedAnalysisHint">Select a coin from a category to view its full analysis.</small></div>
+    <button type="button" class="alt" id="backToAnalysisListBtn">← Back to Coin List</button>
+  </div>
   <div id="cardView"></div>
 </div>
 
@@ -11220,12 +11232,66 @@ function preserveExpandedDetailState(){
 }
 
 
-/* ---------- CATEGORY VIEWS: REUSE THE COMPLETED SCAN DATA ---------- */
+/* ---------- CATEGORY VIEWS: FILTER-SYNCHRONIZED COIN SELECTION ---------- */
+function applySelectedAnalysisView(eligibleResults){
+  const cards=Array.from(document.querySelectorAll('#cardView .coinCard[data-symbol]'));
+  const eligible=new Set((Array.isArray(eligibleResults)?eligibleResults:[])
+    .filter(r=>r&&r.symbol).map(r=>String(r.symbol).toUpperCase()));
+  let selected=String(window.__selectedAnalysisSymbol||'').toUpperCase();
+
+  // A selected coin must remain inside the currently filtered result set.
+  // If a filter excludes it (or refresh removes it), clear the selection.
+  if(selected && !eligible.has(selected)){
+    selected='';
+    window.__selectedAnalysisSymbol='';
+  }
+
+  let selectedCard=null;
+  cards.forEach(card=>{
+    const symbol=String(card.dataset.symbol||'').toUpperCase();
+    const isSelected=!!selected && symbol===selected && eligible.has(symbol);
+    card.classList.toggle('analysis-card-hidden',!isSelected);
+    if(isSelected) selectedCard=card;
+  });
+
+  const bar=document.getElementById('selectedAnalysisBar');
+  const title=document.getElementById('selectedAnalysisTitle');
+  const hint=document.getElementById('selectedAnalysisHint');
+  if(bar){
+    bar.classList.toggle('is-active',!!selected);
+    if(title) title.textContent=selected ? `${selected} — Full Analysis` : 'No coin selected';
+    if(hint) hint.textContent=selected
+      ? 'Only this coin’s full analysis is displayed. Active result filters remain applied.'
+      : 'Select a coin from a category to view its full analysis.';
+  }
+
+  const host=document.getElementById('analysisCategoryGroups');
+  if(host){
+    host.querySelectorAll('.analysisCategoryJump[data-jump-symbol]').forEach(button=>{
+      const isSelected=!!selected && String(button.dataset.jumpSymbol||'').toUpperCase()===selected;
+      button.classList.toggle('is-selected',isSelected);
+      button.textContent=isSelected?'Selected ✓':'View analysis';
+      const row=button.closest('.analysisCategoryRow');
+      if(row) row.classList.toggle('is-selected',isSelected);
+    });
+  }
+
+  if(selected && selectedCard){
+    selectedCard.classList.remove('analysis-card-hidden');
+  }
+  return selectedCard;
+}
+
 function renderAnalysisCategoryGroups(results){
   const host=document.getElementById('analysisCategoryGroups');
   if(!host) return;
   const rows=Array.isArray(results)?results.filter(r=>r&&r.symbol):[];
-  if(!rows.length){host.innerHTML='';return;}
+  if(!rows.length){
+    host.innerHTML='';
+    window.__selectedAnalysisSymbol='';
+    applySelectedAnalysisView([]);
+    return;
+  }
   const openCategories=new Set(Array.from(host.querySelectorAll('.analysisCategoryGroup[open]')).map(node=>node.dataset.analysisCategory));
   const safeText=value=>String(value==null?'':value).replace(/[&<>"']/g,ch=>({
     '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
@@ -11240,24 +11306,38 @@ function renderAnalysisCategoryGroups(results){
     {id:'boxbase',title:'📦 Box Base',summary:r=>r.boxBase?.state||r.boxBase?.code||r.boxBaseFound?.state||'Open Box Base analysis'},
     {id:'funding',title:'💰 Funding Rate',summary:r=>{const n=Number(r.fundingRate);return Number.isFinite(n)?`${(n*100).toFixed(4)}% • ${n>0?'positive':n<0?'negative':'neutral'}`:'Funding unavailable';}}
   ];
-  host.innerHTML=categories.map(category=>{
+  const filterNote='Category lists use the same filtered and sorted result set as the scanner cards. Every active result filter, Favorites view and Distribution view is respected.';
+  const groups=categories.map(category=>{
     const categoryRows=rows.map(r=>{
       const symbol=String(r.symbol||'');
-      return `<div class="analysisCategoryRow"><div><div class="analysisCategorySymbol">${safeText(symbol)}</div><div class="analysisCategoryState">${safeText(category.summary(r))}</div></div><button type="button" class="alt analysisCategoryJump" data-jump-symbol="${safeText(symbol)}">Open full analysis ↗</button></div>`;
+      return `<div class="analysisCategoryRow"><div><div class="analysisCategorySymbol">${safeText(symbol)}</div><div class="analysisCategoryState">${safeText(category.summary(r))}</div></div><button type="button" class="alt analysisCategoryJump" data-jump-symbol="${safeText(symbol)}">View analysis</button></div>`;
     }).join('');
-    return `<details class="analysisCategoryGroup" data-analysis-category="${category.id}"><summary><span>${category.title}</span><span class="analysisCategoryCount">${rows.length} coins</span></summary><div class="analysisCategoryRows">${categoryRows}</div><div class="analysisCategoryNote">Showing every completed scan result for this category, including neutral or unavailable states. The original coin card below remains the single source for charts, evidence and trading decisions.</div></details>`;
+    return `<details class="analysisCategoryGroup" data-analysis-category="${category.id}"><summary><span>${category.title}</span><span class="analysisCategoryCount">${rows.length} coins</span></summary><div class="analysisCategoryRows">${categoryRows}</div></details>`;
   }).join('');
+  host.innerHTML=`<div class="analysisCategoryNote">Showing ${rows.length} coin${rows.length===1?'':'s'} after applying the current result filters. ${filterNote}</div>${groups}`;
   host.querySelectorAll('.analysisCategoryGroup').forEach(node=>{node.open=openCategories.has(node.dataset.analysisCategory);});
+  applySelectedAnalysisView(rows);
 }
+
 document.addEventListener('click',ev=>{
   const button=ev.target.closest&&ev.target.closest('.analysisCategoryJump[data-jump-symbol]');
-  if(!button) return;
-  const symbol=String(button.dataset.jumpSymbol||'').toUpperCase();
-  const card=Array.from(document.querySelectorAll('#cardView .coinCard[data-symbol]')).find(node=>String(node.dataset.symbol||'').toUpperCase()===symbol);
-  if(!card) return;
-  card.scrollIntoView({behavior:'smooth',block:'start'});
-  card.style.outline='2px solid rgba(126,220,255,.75)';
-  setTimeout(()=>{card.style.outline='';},1400);
+  if(button){
+    const symbol=String(button.dataset.jumpSymbol||'').toUpperCase();
+    const eligible=Array.isArray(window.results)?window.results:[];
+    if(!eligible.some(r=>String(r?.symbol||'').toUpperCase()===symbol)) return;
+    window.__selectedAnalysisSymbol=symbol;
+    const card=applySelectedAnalysisView(eligible);
+    if(card){
+      requestAnimationFrame(()=>card.scrollIntoView({behavior:'smooth',block:'start'}));
+    }
+    return;
+  }
+  if(ev.target.closest&&ev.target.closest('#backToAnalysisListBtn')){
+    window.__selectedAnalysisSymbol='';
+    applySelectedAnalysisView(Array.isArray(window.results)?window.results:[]);
+    const host=document.getElementById('analysisCategoryGroups');
+    if(host) host.scrollIntoView({behavior:'smooth',block:'start'});
+  }
 });
 
 /* ---------- RESPONSIVE RESULT RENDERER ---------- */
@@ -11297,6 +11377,7 @@ function renderResponsiveResults(results, allowFast=false){
     : !!el.tableView?.querySelector('tbody tr[data-symbol]');
   if(allowFast && paneHasMountedResults && fastPatchResultDOM(safe, isMobile)){
     renderAnalysisCategoryGroups(safe);
+    applySelectedAnalysisView(safe);
     try{ restoreHistoricalCompareStates(); }catch(e){}
     if(softRefresh){
       requestAnimationFrame(()=>{ window.scrollTo(savedScrollX, savedScrollY); window.__magmaSoftRefresh=false; });
@@ -11308,6 +11389,7 @@ function renderResponsiveResults(results, allowFast=false){
   if(isMobile) renderCards(safe);
   else renderTable(safe);
   renderAnalysisCategoryGroups(safe);
+  applySelectedAnalysisView(safe);
 
   try{
     const nodes=isMobile
