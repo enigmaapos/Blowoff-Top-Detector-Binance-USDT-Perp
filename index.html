@@ -746,6 +746,25 @@ body.authLocked{overflow:hidden}
 }
 </style>
 
+
+<style id="analysis-category-groups-ui">
+  #analysisCategoryGroups{display:grid;gap:9px;margin:12px 0}
+  .analysisCategoryGroup{border:1px solid rgba(126,220,255,.16);border-radius:12px;background:rgba(255,255,255,.018);overflow:hidden}
+  .analysisCategoryGroup>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 13px;cursor:pointer;list-style:none;font-weight:900;user-select:none}
+  .analysisCategoryGroup>summary::-webkit-details-marker{display:none}
+  .analysisCategoryGroup>summary:after{content:"＋";color:var(--muted);font-size:17px}
+  .analysisCategoryGroup[open]>summary:after{content:"−"}
+  .analysisCategoryGroup>summary:hover{background:rgba(255,255,255,.035)}
+  .analysisCategoryCount{flex:0 0 auto;padding:4px 8px;border-radius:999px;background:rgba(126,220,255,.08);color:#dff7ff;font-size:11px}
+  .analysisCategoryRows{display:grid;gap:6px;padding:0 9px 9px}
+  .analysisCategoryRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;align-items:center;padding:9px 10px;border:1px solid rgba(159,179,204,.09);border-radius:9px;background:rgba(0,0,0,.13);min-width:0}
+  .analysisCategorySymbol{font-weight:950;color:#fff;font-size:13px}
+  .analysisCategoryState{font-size:10px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+  .analysisCategoryJump{padding:7px 9px;font-size:10px;white-space:nowrap}
+  .analysisCategoryNote{padding:9px 11px;color:var(--muted);font-size:10px;line-height:1.4}
+  @media(max-width:420px){.analysisCategoryRow{grid-template-columns:minmax(0,1fr)}.analysisCategoryJump{width:100%}}
+</style>
+
 </head>
 <body class="authLocked">
 <div id="authScreen"><div class="authCard">
@@ -1345,6 +1364,7 @@ body.authLocked{overflow:hidden}
     </div>
   </div>
 <div id="tableView"></div>
+  <div id="analysisCategoryGroups" aria-label="Results grouped by analysis category"></div>
   <div id="cardView"></div>
 </div>
 
@@ -10957,7 +10977,7 @@ function renderCards(results){
     else action=rec.action;
 
     html += `
-      <div class="resultCard coinCard" data-symbol="${String(r.symbol||'').replace(/"/g,'&quot;')}">
+      <div class="resultCard coinCard" id="coin-result-${String(r.symbol||'').replace(/[^a-z0-9_-]/gi,'-')}" data-symbol="${String(r.symbol||'').replace(/"/g,'&quot;')}">
 
 
         <div class="coinRow1">
@@ -11199,6 +11219,47 @@ function preserveExpandedDetailState(){
   }catch(e){ console.warn('detail state preserve error', e); }
 }
 
+
+/* ---------- CATEGORY VIEWS: REUSE THE COMPLETED SCAN DATA ---------- */
+function renderAnalysisCategoryGroups(results){
+  const host=document.getElementById('analysisCategoryGroups');
+  if(!host) return;
+  const rows=Array.isArray(results)?results.filter(r=>r&&r.symbol):[];
+  if(!rows.length){host.innerHTML='';return;}
+  const openCategories=new Set(Array.from(host.querySelectorAll('.analysisCategoryGroup[open]')).map(node=>node.dataset.analysisCategory));
+  const safeText=value=>String(value==null?'':value).replace(/[&<>"']/g,ch=>({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[ch]));
+  const fmtPct=value=>Number.isFinite(Number(value))?`${Math.round(Number(value))}%`:'Not available';
+  const categories=[
+    {id:'cycle',title:'🧭 Unified Market Cycle Map',summary:r=>r.unifiedMarketCycle?.phase||r.unifiedMarketCycle?.state||'Open full cycle map'},
+    {id:'liquidity',title:'💧 Liquidity',summary:r=>r.liquidity?.state||r.liquidity?.label||r.liquidityState||r.liquidityEvent||'Open liquidity analysis'},
+    {id:'correction',title:'🔴 Correction',summary:r=>r.correctionGuide?.label||r.correctionGuide?.state||'Correction status shown in full analysis'},
+    {id:'accumulation',title:'🟢 Accumulation / Awareness',summary:r=>`${fmtPct(r.accumCombined?.confidence)} confidence${r.accumCombined?.isAccum?' • accumulation flagged':''}`},
+    {id:'structure',title:'🧩 Market Structure',summary:r=>r.marketStructure?.bias||r.marketStructure?.state||r.structureBias||'Open structure evidence'},
+    {id:'boxbase',title:'📦 Box Base',summary:r=>r.boxBase?.state||r.boxBase?.code||r.boxBaseFound?.state||'Open Box Base analysis'},
+    {id:'funding',title:'💰 Funding Rate',summary:r=>{const n=Number(r.fundingRate);return Number.isFinite(n)?`${(n*100).toFixed(4)}% • ${n>0?'positive':n<0?'negative':'neutral'}`:'Funding unavailable';}}
+  ];
+  host.innerHTML=categories.map(category=>{
+    const categoryRows=rows.map(r=>{
+      const symbol=String(r.symbol||'');
+      return `<div class="analysisCategoryRow"><div><div class="analysisCategorySymbol">${safeText(symbol)}</div><div class="analysisCategoryState">${safeText(category.summary(r))}</div></div><button type="button" class="alt analysisCategoryJump" data-jump-symbol="${safeText(symbol)}">Open full analysis ↗</button></div>`;
+    }).join('');
+    return `<details class="analysisCategoryGroup" data-analysis-category="${category.id}"><summary><span>${category.title}</span><span class="analysisCategoryCount">${rows.length} coins</span></summary><div class="analysisCategoryRows">${categoryRows}</div><div class="analysisCategoryNote">Showing every completed scan result for this category, including neutral or unavailable states. The original coin card below remains the single source for charts, evidence and trading decisions.</div></details>`;
+  }).join('');
+  host.querySelectorAll('.analysisCategoryGroup').forEach(node=>{node.open=openCategories.has(node.dataset.analysisCategory);});
+}
+document.addEventListener('click',ev=>{
+  const button=ev.target.closest&&ev.target.closest('.analysisCategoryJump[data-jump-symbol]');
+  if(!button) return;
+  const symbol=String(button.dataset.jumpSymbol||'').toUpperCase();
+  const card=Array.from(document.querySelectorAll('#cardView .coinCard[data-symbol]')).find(node=>String(node.dataset.symbol||'').toUpperCase()===symbol);
+  if(!card) return;
+  card.scrollIntoView({behavior:'smooth',block:'start'});
+  card.style.outline='2px solid rgba(126,220,255,.75)';
+  setTimeout(()=>{card.style.outline='';},1400);
+});
+
 /* ---------- RESPONSIVE RESULT RENDERER ---------- */
 function renderResponsiveResults(results, allowFast=false){
   const softRefresh = !!window.__magmaSoftRefresh;
@@ -11213,6 +11274,7 @@ function renderResponsiveResults(results, allowFast=false){
       : `<div class="card-panel"><strong>No completed scan results.</strong><div class="small" style="margin-top:6px">The scan finished without a valid analyzed symbol. Check Scanner Status and the Debug/connection message rather than treating this as a market signal.</div></div>`;
     if(el.cardView)el.cardView.innerHTML=empty;
     if(el.tableView)el.tableView.innerHTML=empty;
+    renderAnalysisCategoryGroups([]);
     updateResultFilterStatus();
     return;
   }
@@ -11234,6 +11296,7 @@ function renderResponsiveResults(results, allowFast=false){
     ? !!el.cardView?.querySelector('.coinCard,.resultCard')
     : !!el.tableView?.querySelector('tbody tr[data-symbol]');
   if(allowFast && paneHasMountedResults && fastPatchResultDOM(safe, isMobile)){
+    renderAnalysisCategoryGroups(safe);
     try{ restoreHistoricalCompareStates(); }catch(e){}
     if(softRefresh){
       requestAnimationFrame(()=>{ window.scrollTo(savedScrollX, savedScrollY); window.__magmaSoftRefresh=false; });
@@ -11244,6 +11307,7 @@ function renderResponsiveResults(results, allowFast=false){
   window.__renderShapeKey = key;
   if(isMobile) renderCards(safe);
   else renderTable(safe);
+  renderAnalysisCategoryGroups(safe);
 
   try{
     const nodes=isMobile
