@@ -3295,7 +3295,7 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
       last4hCloseTime: last4CloseTime || null,
       last4hCandleClosed: last4IsClosed,
       liveVsClosed4Pct: Number.isFinite(liveVsClosed4Pct)?Number(liveVsClosed4Pct.toFixed(4)):null,
-      k4h, k1h, k15m: k15, k1mEntry, k1d, k1w, k1m,
+      k4h, k4hCycleBars: completedK4hCycleBars, k1h, k15m: k15, k1mEntry, k1d, k1w, k1m,
       hvd,
       marketStructure: structure4h,
       bearishStructure,
@@ -10123,6 +10123,72 @@ function calculateUnifiedMarketCycleHigher(item,timeframe){
   }catch(err){return {code:'ERROR',phase:'UNKNOWN',state:`⚪ ${tf} MARKET-CYCLE UNAVAILABLE`,confidence:0,authoritative:false,timeframe:tf,trend:'UNKNOWN',momentum:'UNKNOWN',location:'UNKNOWN',reversal:'NOT ASSESSABLE',action:'Use other timeframe maps until this calculation recovers.',reasons:[`${tf} cycle error: ${err.message}`],ema:{},structure:{},support:null,resistance:null,meta:{}};}
 }
 
+// Independent counter-trend reversal check for each Unified Market-Cycle timeframe.
+// Uses only completed candles from that exact timeframe; it does not feed the trade engine.
+function detectCycleCounterTrendReversal(rawBars,timeframe='15M'){
+  const tf=String(timeframe||'15M').toUpperCase();
+  const now=Date.now();
+  const bars=(Array.isArray(rawBars)?rawBars:[]).filter(k=>Array.isArray(k)&&
+    Number.isFinite(Number(k[6]))&&Number(k[6])<=now&&
+    [1,2,3,4].every(i=>Number.isFinite(Number(k[i]))&&Number(k[i])>0));
+  const unavailable=(reason)=>({timeframe:tf,status:'NOT ASSESSABLE',direction:'NONE',confirmed:false,reason,completedCandles:bars.length});
+  if(bars.length<200) return unavailable(`Need 200 completed ${tf} candles for EMA200 and swing-structure confirmation; ${bars.length} available.`);
+  try{
+    const closes=bars.map(k=>Number(k[4]));
+    const highs=bars.map(k=>Number(k[2]));
+    const lows=bars.map(k=>Number(k[3]));
+    const price=closes.at(-1);
+    const e14=ema(closes,14),e21=ema(closes,21),e50=ema(closes,50),e70=ema(closes,70),e200=ema(closes,200);
+    if(![price,e14,e21,e50,e70,e200].every(v=>Number.isFinite(v)&&v>0)) return unavailable(`${tf} EMA values are incomplete.`);
+    const pivotHighs=[],pivotLows=[];
+    // Three candles on each side confirm a swing; no unfinished candle is used.
+    for(let i=3;i<bars.length-3;i++){
+      let isHigh=true,isLow=true;
+      for(let j=1;j<=3;j++){
+        if(highs[i]<=highs[i-j]||highs[i]<highs[i+j]) isHigh=false;
+        if(lows[i]>=lows[i-j]||lows[i]>lows[i+j]) isLow=false;
+        if(!isHigh&&!isLow) break;
+      }
+      if(isHigh) pivotHighs.push(highs[i]);
+      if(isLow) pivotLows.push(lows[i]);
+    }
+    const ph=pivotHighs.slice(-2),pl=pivotLows.slice(-2);
+    const lh=ph.length===2&&ph[1]<ph[0];
+    const hh=ph.length===2&&ph[1]>ph[0];
+    const ll=pl.length===2&&pl[1]<pl[0];
+    const hl=pl.length===2&&pl[1]>pl[0];
+    const bullishStack=e14>e21&&e21>e50&&e50>e70&&e70>e200;
+    const bearishStack=e14<e21&&e21<e50&&e50<e70&&e70<e200;
+    const fastBull=e14>e21&&e21>e50,fastBear=e14<e21&&e21<e50;
+    const aboveEma200=price>e200,belowEma200=price<e200;
+    const bearishContext=e70>e200&&(bullishStack||fastBull||aboveEma200);
+    const bullishContext=e70<e200&&(bearishStack||fastBear||belowEma200);
+    const bearishConfirmed=bearishContext&&aboveEma200&&lh&&ll&&price<e14&&price<e21;
+    const bullishConfirmed=bullishContext&&belowEma200&&hl&&hh&&price>e14&&price>e21;
+    let status='NOT CONFIRMED',direction='NONE',reason=`No complete counter-trend reversal sequence is confirmed on ${tf}.`;
+    if(bearishConfirmed){status='BEARISH REVERSAL CONFIRMED';direction='BEARISH';reason=`${tf}: prior bullish EMA70/EMA200 regime remains above EMA200, but confirmed lower-high + lower-low structure and a close below EMA14/EMA21 show a bearish counter-trend shift.`;}
+    else if(bullishConfirmed){status='BULLISH REVERSAL CONFIRMED';direction='BULLISH';reason=`${tf}: prior bearish EMA70/EMA200 regime remains below EMA200, but confirmed higher-low + higher-high structure and a close above EMA14/EMA21 show a bullish counter-trend shift.`;}
+    else{
+      const bearDeveloping=bearishContext&&aboveEma200&&(lh||ll)&&(price<e14||price<e21);
+      const bullDeveloping=bullishContext&&belowEma200&&(hl||hh)&&(price>e14||price>e21);
+      if(bearDeveloping){status='BEARISH REVERSAL DEVELOPING';direction='BEARISH';reason=`${tf}: early bearish evidence is present, but the full lower-high/lower-low plus EMA14/EMA21 breakdown checklist is incomplete.`;}
+      else if(bullDeveloping){status='BULLISH REVERSAL DEVELOPING';direction='BULLISH';reason=`${tf}: early bullish evidence is present, but the full higher-low/higher-high plus EMA14/EMA21 reclaim checklist is incomplete.`;}
+    }
+    return {timeframe:tf,status,direction,confirmed:status.endsWith('CONFIRMED'),reason,completedCandles:bars.length,price,ema14:e14,ema21:e21,ema50:e50,ema70:e70,ema200:e200,structure:{lh,hh,ll,hl},closedCandleTime:Number(bars.at(-1)[6])};
+  }catch(err){return unavailable(`${tf} reversal calculation failed: ${err.message}`);}
+}
+
+function renderCycleReversalStatus(u,rawBars,timeframe){
+  const r=detectCycleCounterTrendReversal(rawBars,timeframe);
+  const color=r.direction==='BEARISH'?'#ff5c5c':r.direction==='BULLISH'?'#2dd4bf':'#9fb3cc';
+  const icon=r.direction==='BEARISH'?'🔴':r.direction==='BULLISH'?'🟢':'⚪';
+  return `<div style="margin-top:9px;padding:9px 10px;border:1px solid ${color}55;border-radius:10px;background:rgba(255,255,255,.02)">
+    <div style="font-size:12px;font-weight:950;color:${color}">${icon} ${r.timeframe} COUNTER-TREND REVERSAL: ${r.status}</div>
+    <div class="small" style="margin-top:4px">${r.reason}</div>
+    <div class="small" style="margin-top:4px;color:var(--muted)">${r.completedCandles} completed candles • Independent ${r.timeframe} check • Informational only; does not override the Final Decision Engine or create an entry signal.</div>
+  </div>`;
+}
+
 function getUnifiedCycleMapStage(u){
   const phase=String(u?.phase||'').toUpperCase();
   const correction=String(u?.correctionCode||u?.correctionStage||'').toUpperCase();
@@ -10736,6 +10802,7 @@ function renderHigherCyclePanel(r,timeframe){
     <div style="font-size:15px;font-weight:950">🧭 UNIFIED MARKET-CYCLE — ${label} ${ok?`• ${u.confidence||0}%`:''}</div>
     <div style="font-size:17px;font-weight:950;color:${tone};margin-top:3px">${u?.state||`⚪ ${label} MAP NOT AVAILABLE`}</div>
     ${ok?renderUnifiedCycleMap(u,label):`<div class="small" style="margin-top:7px;color:var(--muted)">${(u?.reasons||[`Run a fresh scan to calculate the ${label} map.`]).join(' ')}</div>`}
+    ${renderCycleReversalStatus(u,timeframe==='1D'?r?.k1dCycleBars:timeframe==='12H'?r?.k12hCycleBars:r?.k8hCycleBars,label)}
     <div style="margin-top:5px"><strong>Trend:</strong> ${u?.trend||'UNKNOWN'} • <strong>Momentum:</strong> ${u?.momentum||'—'} • <strong>Location:</strong> ${u?.location||'—'}</div>
     <div style="margin-top:4px"><strong>EMA:</strong> ${emaData.bearishStack?'🔴 Bearish aligned':emaData.bullishStack?'🟢 Bullish aligned':'🟡 Mixed / transitional'} • Price ${emaData.belowAll?'below':emaData.aboveAll?'above':'between'} major EMAs</div>
     <div class="small" style="margin-top:4px">EMA14 ${fmt(emaData.ema14)} • EMA21 ${fmt(emaData.ema21)} • EMA50 ${fmt(emaData.ema50)} • EMA70 ${fmt(emaData.ema70)} • EMA200 ${fmt(emaData.ema200)}</div>
@@ -10763,6 +10830,7 @@ function renderUnifiedMarketCycle(item){
     <div style="font-size:16px;font-weight:950">🧭 UNIFIED MARKET-CYCLE — ${u.confidence||0}%</div>
     <div style="font-size:19px;font-weight:950;color:${tone};margin-top:3px">${u.state||'⚪ UNKNOWN'}</div>
     ${renderUnifiedCycleMap(u,'15M')}
+    ${renderCycleReversalStatus(u,r?.k15m,'15M')}
     <div style="margin-top:10px;padding:10px;border:1px solid ${align.tone}66;border-radius:11px;background:rgba(255,255,255,.025)">
       <div style="font-size:12px;font-weight:950;color:${align.tone}">🔀 15M ↔ 4H CYCLE COMPARISON: ${align.label}</div>
       <div class="small" style="margin-top:4px">${align.detail}</div>
@@ -10771,6 +10839,7 @@ function renderUnifiedMarketCycle(item){
       <div style="font-size:15px;font-weight:950">🧭 UNIFIED MARKET-CYCLE — 4H • ${u4.confidence||0}%</div>
       <div style="font-size:17px;font-weight:950;color:${u4.tone==='red'?'#ff5c5c':u4.tone==='orange'?'#ff9f43':u4.tone==='green'?'#2dd4bf':'#9fb3cc'};margin-top:3px">${u4.state||'⚪ UNKNOWN'}</div>
       ${u4.authoritative===false?`<div class="small" style="margin-top:8px;padding:9px;border:1px solid rgba(255,255,255,.10);border-radius:9px;color:var(--muted)">${(u4.reasons||[]).join(' ')||'The 4H cycle cannot be classified yet.'}</div>`:renderUnifiedCycleMap(u4,'4H')}
+      ${renderCycleReversalStatus(u4,r?.k4hCycleBars||r?.k4h,'4H')}
       <div style="margin-top:7px"><strong>Trend:</strong> ${u4.trend||'—'} • <strong>Momentum:</strong> ${u4.momentum||'—'} • <strong>Location:</strong> ${u4.location||'—'}</div>
       <div style="margin-top:4px"><strong>EMA structure:</strong> ${e4.bearishStack?'🔴 Bearish aligned':e4.bullishStack?'🟢 Bullish aligned':'🟡 Mixed / transitional'} • Price ${e4.belowAll?'below all major EMAs':e4.aboveAll?'above all major EMAs':'between EMA layers'}</div>
       <div class="small" style="margin-top:4px">EMA14 ${fmt(e4.ema14)} • EMA21 ${fmt(e4.ema21)} • EMA50 ${fmt(e4.ema50)} • EMA70 ${fmt(e4.ema70)} • EMA200 ${fmt(e4.ema200)}</div>
