@@ -10895,6 +10895,19 @@ function renderUnifiedMarketCycle(item){
     <div style="font-size:19px;font-weight:950;color:${tone};margin-top:3px">${u.state||'⚪ UNKNOWN'}</div>
     ${renderUnifiedCycleMap(u,'15M')}
     ${renderCycleReversalStatus(u,r?.k15m,'15M')}
+    <div style="margin-top:10px;padding:11px;border:1px solid ${tone}66;border-radius:11px;background:rgba(255,255,255,.035)">
+      <div style="font-size:13px;font-weight:950;color:${tone}">🧭 15M TREND SYNTHESIS • SHORT-TERM CONDITION</div>
+      <div style="margin-top:7px"><strong>Trend:</strong> ${u.trend||'—'} • <strong>Momentum:</strong> ${u.momentum||'—'} • <strong>Location:</strong> ${u.location||'—'}</div>
+      <div style="margin-top:4px"><strong>Correction authority:</strong> ${u.correctionStage||'—'}${u.recoveryConfirmed?' • 🟣 Recovery state active':''}</div>
+      <div style="margin-top:4px"><strong>Reversal:</strong> ${u.reversal||'—'}</div>
+      <div style="margin-top:6px"><strong>EMA structure:</strong> ${e.bearishStack?'🔴 Bearish aligned':e.bullishStack?'🟢 Bullish aligned':'🟡 Mixed / transitional'} • Price ${e.belowAll?'below all major EMAs':e.aboveAll?'above all major EMAs':'between EMA layers'}</div>
+      <div class="small" style="margin-top:4px">EMA14 ${fmt(e.ema14)} • EMA21 ${fmt(e.ema21)} • EMA50 ${fmt(e.ema50)} • EMA70 ${fmt(e.ema70)} • EMA200 ${fmt(e.ema200)}</div>
+      <div style="margin-top:5px"><strong>Structure:</strong> HH ${st.hh||0} • HL ${st.hl||0} • LH ${st.lh||0} • LL ${st.ll||0}</div>
+      <div style="margin-top:5px"><strong>Support:</strong> ${fmt(u.support)} • <strong>Resistance:</strong> ${fmt(u.resistance)}</div>
+      <div style="margin-top:7px"><strong>🎯 Cycle guidance:</strong> ${u.action||'Wait for structural resolution.'}</div>
+      <div class="small" style="margin-top:7px"><strong>Evidence:</strong> ${(u.reasons||[]).slice(0,6).join(' • ')||'No unified evidence available.'}</div>
+      <div class="small" style="margin-top:6px;color:var(--muted)">This is 15M cycle context, not an independent trade entry. The Final Decision Engine and 15M execution trigger remain authoritative.</div>
+    </div>
     <div style="margin-top:10px;padding:10px;border:1px solid ${align.tone}66;border-radius:11px;background:rgba(255,255,255,.025)">
       <div style="font-size:12px;font-weight:950;color:${align.tone}">🔀 15M ↔ 4H CYCLE COMPARISON: ${align.label}</div>
       <div class="small" style="margin-top:4px">${align.detail}</div>
@@ -10915,17 +10928,7 @@ function renderUnifiedMarketCycle(item){
     ${renderHigherCyclePanel(r,'8H')}
     ${renderHigherCyclePanel(r,'12H')}
     ${renderHigherCyclePanel(r,'1D')}
-    ${renderBoxBaseCycleConfirmation(r,u,u4)}
-    <div style="margin-top:9px"><strong>15M Trend:</strong> ${u.trend||'—'} • <strong>Momentum:</strong> ${u.momentum||'—'} • <strong>Location:</strong> ${u.location||'—'}</div>
-    <div style="margin-top:4px"><strong>Correction authority:</strong> ${u.correctionStage||'—'}${u.recoveryConfirmed?' • 🟣 Recovery state active':''}</div>
-    <div style="margin-top:4px"><strong>Reversal:</strong> ${u.reversal||'—'}</div>
-    <div style="margin-top:6px"><strong>EMA structure:</strong> ${e.bearishStack?'🔴 Bearish aligned':e.bullishStack?'🟢 Bullish aligned':'🟡 Mixed / transitional'} • Price ${e.belowAll?'below all major EMAs':e.aboveAll?'above all major EMAs':'between EMA layers'}</div>
-    <div class="small" style="margin-top:4px">EMA14 ${fmt(e.ema14)} • EMA21 ${fmt(e.ema21)} • EMA50 ${fmt(e.ema50)} • EMA70 ${fmt(e.ema70)} • EMA200 ${fmt(e.ema200)}</div>
-    <div style="margin-top:5px"><strong>Structure:</strong> HH ${st.hh||0} • HL ${st.hl||0} • LH ${st.lh||0} • LL ${st.ll||0}</div>
-    <div style="margin-top:5px"><strong>Support:</strong> ${fmt(u.support)} • <strong>Resistance:</strong> ${fmt(u.resistance)}</div>
-    <div style="margin-top:7px"><strong>🎯 Decision:</strong> ${u.action||'Wait for structural resolution.'}</div>
-    <div class="small" style="margin-top:7px"><strong>Evidence:</strong> ${(u.reasons||[]).slice(0,6).join(' • ')||'No unified evidence available.'}</div>
-    <div class="small" style="margin-top:6px;color:var(--muted)">This synthesis does not turn RSI oversold into a long signal. A reversal requires structure recovery, not oscillator level alone.</div>
+    <div class="small" style="margin-top:8px;color:var(--muted)">Higher timeframes provide context only; they do not override the Final Decision Engine or create a 15M entry signal.</div>
   </div>`;
 }
 
@@ -11022,15 +11025,16 @@ function renderCards(results){
           <div class="binanceChartStatus">Preparing Binance candle chart…</div>
         </div>
 
+        <details class="coinDetails traderDecisionDetails" data-symbol="${String(r.symbol||'').replace(/"/g,'&quot;')}" ${expandedTraderDecisionSymbols.has(String(r.symbol||'').trim().toUpperCase())?'open':''} style="margin-top:10px">
+          <summary><strong>${expandedTraderDecisionSymbols.has(String(r.symbol||'').trim().toUpperCase())?'− Final Decision & 15M Execution':'＋ Final Decision & 15M Execution'}</strong></summary>
+          <div class="coinDetailsBody" style="margin-top:10px">
+            ${renderTraderDecisionBlock(r, true)}
+          </div>
+        </details>
+
         ${renderUnifiedMarketCycle(r)}
         ${renderBoxBaseFound(r)}
-
-                <details class="coinDetails traderDecisionDetails" data-symbol="${String(r.symbol||'').replace(/"/g,'&quot;')}" ${expandedTraderDecisionSymbols.has(String(r.symbol||'').trim().toUpperCase())?'open':''} style="margin-top:10px">
-                  <summary><strong>${expandedTraderDecisionSymbols.has(String(r.symbol||'').trim().toUpperCase())?'− Trader Decision':'＋ Trader Decision'}</strong></summary>
-                  <div class="coinDetailsBody" style="margin-top:10px">
-                    ${renderTraderDecisionBlock(r, true)}
-                  </div>
-                </details>
+        ${renderBoxBaseCycleConfirmation(r, r.unifiedMarketCycle||calculateUnifiedMarketCycle(r), r.unifiedMarketCycle4h)}
 
         <!-- PRIMARY COIN CARD: top / HVD warning stack is visible without opening details. -->
         <div class="primaryDecisionEvidence" style="margin-top:11px">
