@@ -1018,6 +1018,20 @@ body.authLocked{overflow:hidden}
       </div>
       <div class="controlGrid two" style="margin-top:10px">
         <div class="controlItem">
+          <label class="controlLabel">🧭 Unified Market-Cycle Map Filter — 1D</label>
+          <select id="unifiedCycle1dFilter">
+            <option value="ALL">All 1D Unified Market-Cycle Map Stages</option>
+            <option value="awareness">🟠 AWARENESS — Support / Accumulation</option>
+            <option value="markup">🟢 MARKUP — Expansion / Continuation</option>
+            <option value="distribution">🟠 RESISTANCE / DISTRIBUTION</option>
+            <option value="markdown">🔵 PROFIT / MARKDOWN</option>
+            <option value="support">🔴 SUPPORT / RECOVERY</option>
+          </select>
+          <div class="dashboardHint">Independent daily cycle filter. Uses completed daily candles and provides broad market context; it does not override the 4H structure or 15M entry engine.</div>
+        </div>
+      </div>
+      <div class="controlGrid two" style="margin-top:10px">
+        <div class="controlItem">
           <label class="controlLabel">🔄 Reversal State Filter</label>
           <select id="reversalStateFilter">
             <option value="ALL">All Reversal States</option>
@@ -1368,6 +1382,7 @@ const el = {
   unifiedCycle4hFilter: document.getElementById('unifiedCycle4hFilter'),
   unifiedCycle8hFilter: document.getElementById('unifiedCycle8hFilter'),
   unifiedCycle12hFilter: document.getElementById('unifiedCycle12hFilter'),
+  unifiedCycle1dFilter: document.getElementById('unifiedCycle1dFilter'),
   reversalStateFilter: document.getElementById('reversalStateFilter'),
   smcBreakerFilter: document.getElementById('smcBreakerFilter'),
   smcDirectionFilter: document.getElementById('smcDirectionFilter'),
@@ -2942,6 +2957,7 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
       }
       if(!cached.unifiedMarketCycle8h && Array.isArray(cached.k8hCycleBars)) cached.unifiedMarketCycle8h=calculateUnifiedMarketCycleHigher({k8h:cached.k8hCycleBars,closeNow:Number(cached.k8hCycleBars.at(-1)?.[4])},'8H');
       if(!cached.unifiedMarketCycle12h && Array.isArray(cached.k12hCycleBars)) cached.unifiedMarketCycle12h=calculateUnifiedMarketCycleHigher({k12h:cached.k12hCycleBars,closeNow:Number(cached.k12hCycleBars.at(-1)?.[4])},'12H');
+      if(!cached.unifiedMarketCycle1d && Array.isArray(cached.k1dCycleBars)) cached.unifiedMarketCycle1d=calculateUnifiedMarketCycleHigher({k1d:cached.k1dCycleBars,closeNow:Number(cached.k1dCycleBars.at(-1)?.[4])},'1D');
       cached.accumulationReversal = Array.isArray(cached.k4h) ? detectAccumulationDoubleTopReversal({
         k4h:cached.k4h, closeNow:Number(cached.k4h.at(-1)?.[4]||cached.closeNow), accumConfidence:Number(cached.accum4h?.confidence||0)
       }) : null;
@@ -3003,7 +3019,7 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
         ? Promise.resolve(opts.prefetchedK15)
         : safeFetch(`${API_BASE}/fapi/v1/klines?symbol=${sym}&interval=15m&limit=240`, { allowIfNotRunning: opts.allowIfNotRunning }),
       safeFetch(`${API_BASE}/fapi/v1/klines?symbol=${sym}&interval=1m&limit=240`, { allowIfNotRunning: opts.allowIfNotRunning }),
-      safeFetch(`${API_BASE}/fapi/v1/klines?symbol=${sym}&interval=1d&limit=10`, { allowIfNotRunning: opts.allowIfNotRunning }), // 1D
+      safeFetch(`${API_BASE}/fapi/v1/klines?symbol=${sym}&interval=1d&limit=240`, { allowIfNotRunning: opts.allowIfNotRunning }), // 1D
       safeFetch(`${API_BASE}/fapi/v1/klines?symbol=${sym}&interval=1w&limit=20`, { allowIfNotRunning: opts.allowIfNotRunning }), // HVD 1W
       safeFetch(`${API_BASE}/fapi/v1/klines?symbol=${sym}&interval=1M&limit=12`, { allowIfNotRunning: opts.allowIfNotRunning }), // HVD 1M
       safeFetch(`${API_BASE}/fapi/v1/fundingRate?symbol=${sym}&limit=1`, { allowIfNotRunning: opts.allowIfNotRunning }),
@@ -3325,6 +3341,8 @@ async function analyzeSymbol(symbol, opts = { allowIfNotRunning: true }) {
     result.k12hCycleBars = (k12hFull||[]).filter(k=>Array.isArray(k)&&Number(k[6])<=nowMs);
     result.unifiedMarketCycle8h = calculateUnifiedMarketCycleHigher({k8h:result.k8hCycleBars,closeNow:Number(result.k8hCycleBars.at(-1)?.[4])},'8H');
     result.unifiedMarketCycle12h = calculateUnifiedMarketCycleHigher({k12h:result.k12hCycleBars,closeNow:Number(result.k12hCycleBars.at(-1)?.[4])},'12H');
+    result.k1dCycleBars = (k1d||[]).filter(k=>Array.isArray(k)&&Number.isFinite(Number(k[6]))&&Number(k[6])<=nowMs);
+    result.unifiedMarketCycle1d = calculateUnifiedMarketCycleHigher({k1d:result.k1dCycleBars,closeNow:Number(result.k1dCycleBars.at(-1)?.[4])},'1D');
 
     // Authoritative correction distance uses the live Binance price.
     // Candle-based 4H metrics above remain tied to the kline snapshot.
@@ -6616,7 +6634,7 @@ function unifiedCycle4hFilterMatches(r,filter){
 }
 function unifiedCycleHigherFilterMatches(r,filter,timeframe){
   if(filter==='ALL') return true;
-  const u=timeframe==='8H'?r?.unifiedMarketCycle8h:r?.unifiedMarketCycle12h;
+  const u=timeframe==='1D'?r?.unifiedMarketCycle1d:(timeframe==='8H'?r?.unifiedMarketCycle8h:r?.unifiedMarketCycle12h);
   if(!u||u.authoritative===false||u.code==='ERROR'||u.code==='INSUFFICIENT_DATA')return false;
   return getUnifiedCycleMapStage(u)===String(filter||'').toLowerCase();
 }
@@ -6730,6 +6748,8 @@ function filterResultsForDist(results) {
   if(unifiedCycle8hFilter!=='ALL') filtered=filtered.filter(r=>unifiedCycleHigherFilterMatches(r,unifiedCycle8hFilter,'8H'));
   const unifiedCycle12hFilter=el.unifiedCycle12hFilter?el.unifiedCycle12hFilter.value:'ALL';
   if(unifiedCycle12hFilter!=='ALL') filtered=filtered.filter(r=>unifiedCycleHigherFilterMatches(r,unifiedCycle12hFilter,'12H'));
+  const unifiedCycle1dFilter=el.unifiedCycle1dFilter?el.unifiedCycle1dFilter.value:'ALL';
+  if(unifiedCycle1dFilter!=='ALL') filtered=filtered.filter(r=>unifiedCycleHigherFilterMatches(r,unifiedCycle1dFilter,'1D'));
 
   // Dedicated Reversal State filter. This reads the exact same authoritative
   // reversal flags used to render "BOUNCE RISK — NOT REVERSAL".
@@ -6996,7 +7016,7 @@ function getActiveResultFilterSummary(){
   const labels=[];
   const fields=[
     ['correctionAuthorityFilter','Correction authority'],['biasFilter','Bias'],['marketStructureFilter','Unified Trend'],
-    ['emaStructureFilter','EMA'],['unifiedCycleFilter','15m Cycle Map'],['unifiedCycle4hFilter','4H Cycle Map'],['unifiedCycle8hFilter','8H Cycle Map'],['unifiedCycle12hFilter','12H Cycle Map'],['reversalStateFilter','Reversal'],
+    ['emaStructureFilter','EMA'],['unifiedCycleFilter','15m Cycle Map'],['unifiedCycle4hFilter','4H Cycle Map'],['unifiedCycle8hFilter','8H Cycle Map'],['unifiedCycle12hFilter','12H Cycle Map'],['unifiedCycle1dFilter','1D Cycle Map'],['reversalStateFilter','Reversal'],
     ['boxBaseFilter','Box Base'],['traderDecisionFilter','Trader Decision'],
     ['srTestFilter','S/R Test'],['fundingFilter','Funding'],['marketExhaustionFilter','Exhaustion'],
     ['hvdFilter','HVD'],['rsi15SessionFilter','15m RSI'],['rsi4h1wFilter','4H RSI'],
@@ -7021,7 +7041,7 @@ function updateResultFilterStatus(){
 }
 function resetAllResultFilters(){
   [
-    'correctionAuthorityFilter','biasFilter','marketStructureFilter','emaStructureFilter','unifiedCycleFilter','unifiedCycle4hFilter','unifiedCycle8hFilter','unifiedCycle12hFilter',
+    'correctionAuthorityFilter','biasFilter','marketStructureFilter','emaStructureFilter','unifiedCycleFilter','unifiedCycle4hFilter','unifiedCycle8hFilter','unifiedCycle12hFilter','unifiedCycle1dFilter',
     'reversalStateFilter','boxBaseFilter','traderDecisionFilter','srTestFilter',
     'fundingFilter','marketExhaustionFilter','hvdFilter','rsi15SessionFilter','rsi4h1wFilter',
     'rsi8h1mFilter','liquidityFilter','accumDoubleTopFilter','smcBreakerFilter','smcDirectionFilter'
@@ -7353,6 +7373,7 @@ if (el.unifiedCycle4hFilter) {
 }
 if (el.unifiedCycle8hFilter) el.unifiedCycle8hFilter.addEventListener('change',()=>{updateResultFilterStatus();renderActiveView(true);});
 if (el.unifiedCycle12hFilter) el.unifiedCycle12hFilter.addEventListener('change',()=>{updateResultFilterStatus();renderActiveView(true);});
+if (el.unifiedCycle1dFilter) el.unifiedCycle1dFilter.addEventListener('change',()=>{updateResultFilterStatus();renderActiveView(true);});
 if (el.reversalStateFilter) {
   el.reversalStateFilter.addEventListener('change', () => { updateResultFilterStatus(); renderActiveView(true); });
 }
@@ -10063,11 +10084,11 @@ function calculateUnifiedMarketCycle4H(item){
   }catch(err){return {code:'ERROR',phase:'UNKNOWN',state:'⚪ 4H MARKET-CYCLE UNAVAILABLE',confidence:0,authoritative:false,timeframe:'4H',trend:'UNKNOWN',momentum:'UNKNOWN',location:'UNKNOWN',reversal:'NOT ASSESSABLE',action:'Use the existing 15m map and independent detectors until the 4H cycle calculation recovers.',reasons:[`4H Unified Market-Cycle error: ${err.message}`],ema:{},structure:{},support:null,resistance:null,meta:{}};}
 }
 
-// Shared higher-timeframe cycle classifier for 8H and 12H.
+// Shared higher-timeframe cycle classifier for 8H, 12H and 1D.
 // Uses completed candles only and the same five-stage framework as the 4H map.
 function calculateUnifiedMarketCycleHigher(item,timeframe){
   const r=item||{}, tf=String(timeframe||'8H').toUpperCase();
-  const hours=tf==='12H'?12:8, key=tf==='12H'?'k12h':'k8h';
+  const hours=tf==='1D'?24:(tf==='12H'?12:8), key=tf==='1D'?'k1d':(tf==='12H'?'k12h':'k8h');
   try{
     const raw=Array.isArray(r[key])?r[key]:[];
     const now=Date.now();
@@ -10634,7 +10655,7 @@ function unifiedCycleAlignment15m4h(u15,u4){
 }
 
 function renderHigherCyclePanel(r,timeframe){
-  const is12=timeframe==='12H',u=is12?r?.unifiedMarketCycle12h:r?.unifiedMarketCycle8h;
+  const u=timeframe==='1D'?r?.unifiedMarketCycle1d:(timeframe==='12H'?r?.unifiedMarketCycle12h:r?.unifiedMarketCycle8h);
   const label=timeframe,emaData=u?.ema||{},st=u?.structure||{},fmt=v=>Number.isFinite(Number(v))?(Number(v)<1?Number(v).toPrecision(7):Number(v).toFixed(6)):'—';
   const tone=u?.tone==='red'?'#ff5c5c':u?.tone==='orange'?'#ff9f43':u?.tone==='green'?'#2dd4bf':'#9fb3cc';
   const ok=!!u&&u.authoritative!==false&&u.code!=='ERROR'&&u.code!=='INSUFFICIENT_DATA';
@@ -10687,6 +10708,7 @@ function renderUnifiedMarketCycle(item){
     </div>
     ${renderHigherCyclePanel(r,'8H')}
     ${renderHigherCyclePanel(r,'12H')}
+    ${renderHigherCyclePanel(r,'1D')}
     <div style="margin-top:9px"><strong>15M Trend:</strong> ${u.trend||'—'} • <strong>Momentum:</strong> ${u.momentum||'—'} • <strong>Location:</strong> ${u.location||'—'}</div>
     <div style="margin-top:4px"><strong>Correction authority:</strong> ${u.correctionStage||'—'}${u.recoveryConfirmed?' • 🟣 Recovery state active':''}</div>
     <div style="margin-top:4px"><strong>Reversal:</strong> ${u.reversal||'—'}</div>
