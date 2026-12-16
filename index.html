@@ -10342,18 +10342,17 @@ function calculateBoxBaseFoundUncached(item){
         directional EMA backbone -> compression/convergence -> stabilization/
         turn -> re-expansion/breakout.
     */
+    // Binance timestamps are UTC. Apply a fixed UTC+8 offset so the
+    // 08:00–08:00 Philippine session is identical on every device timezone.
+    const PH_OFFSET_MS=8*60*60*1000;
     function getSessionStart(ts){
-      const d=new Date(ts);
-      d.setHours(8,0,0,0);
-      if(d.getTime()>ts) d.setDate(d.getDate()-1);
-      return d.getTime();
+      const phDate=new Date(ts+PH_OFFSET_MS);
+      phDate.setUTCHours(8,0,0,0);
+      let start=phDate.getTime()-PH_OFFSET_MS;
+      if(start>ts) start-=24*60*60*1000;
+      return start;
     }
-    function getSessionEnd(startTs){
-      const d=new Date(startTs);
-      d.setDate(d.getDate()+1);
-      d.setHours(8,0,0,0);
-      return d.getTime();
-    }
+    function getSessionEnd(startTs){ return startTs+24*60*60*1000; }
 
     const sessionStart=getSessionStart(now);
     const sessionEnd=getSessionEnd(sessionStart);
@@ -10369,7 +10368,7 @@ function calculateBoxBaseFoundUncached(item){
       })
       .sort((a,b)=>Number(a[0])-Number(b[0]));
 
-    const sessionLabel=new Date(sessionStart).toLocaleDateString(undefined,{year:'numeric',month:'2-digit',day:'2-digit'});
+    const sessionLabel=new Date(sessionStart+PH_OFFSET_MS).toISOString().slice(0,10)+' PH';
     const completed=sessionBars.length;
 
     if(completed<1){
@@ -10562,11 +10561,17 @@ function calculateBoxBaseFoundUncached(item){
         const compressionGate=emaCompression>=0.03||emaSpreadEnd<=Math.max(0.25,emaSpreadStart*0.97);
         const bullishFormation=(startBull||endBull||bullishEMA)&&bullishBackbone&&bullishTurn&&compressionGate;
         const bearishFormation=(startBear||endBear||bearishEMA)&&bearishBackbone&&bearishTurn&&compressionGate;
-        if(!bullishFormation&&!bearishFormation)continue;
+        // A valid base can be direction-neutral before it breaks. Do not
+        // discard a geometrically valid, compressed range just because the
+        // EMA stack has not selected a direction yet.
+        const structureEvidence=(hh+hl+lh+ll)>0;
+        const neutralFormation=!bullishFormation&&!bearishFormation&&compressionGate&&
+          (contraction>=0.08||relSD<=2.5||structureEvidence);
+        if(!bullishFormation&&!bearishFormation&&!neutralFormation)continue;
 
         const candidateBullish=bullishFormation&&!bearishFormation;
         const candidateBearish=bearishFormation&&!bullishFormation;
-        if(!candidateBullish&&!candidateBearish)continue;
+        const candidateNeutral=!candidateBullish&&!candidateBearish;
 
         const rangeQuality=Math.max(0,Math.min(1,(30-rangePct)/22));
         const touchQuality=Math.min(1,(highTouches+lowTouches)/10);
@@ -10575,31 +10580,50 @@ function calculateBoxBaseFoundUncached(item){
         const volatilityQuality=Math.max(0,Math.min(1,(8-relSD)/8));
         let score=Math.round(rangeQuality*20+containment*18+touchQuality*14+structureQuality*18+compressionQuality*16+volatilityQuality*8+volumeQuiet*6);
         if(candidateBullish||candidateBearish)score+=5;
+        if(candidateNeutral)score+=2; // neutral EMA context is valid, but less directional
         if(emaCompression>=0.20)score+=4;
         if(hl>0&&candidateBullish)score+=3;
         if(lh>0&&candidateBearish)score+=3;
 
+        // RSI is confirmation context, never a hard requirement for a base.
+        const boxRsi=rsiFromCloses(cs,14);
+        const rsiStable=Number.isFinite(boxRsi)&&boxRsi>=35&&boxRsi<=65;
+
+        // A box can break in EITHER direction, regardless of its earlier EMA
+        // bias. The actual completed close determines breakout direction.
         let breakIndex=-1,breakDirection=null;
         for(let j=end+1;j<completed;j++){
-          if(candidateBullish&&C[j]>hi*1.0035){breakIndex=j;breakDirection='UP';break;}
-          if(candidateBearish&&C[j]<lo*0.9965){breakIndex=j;breakDirection='DOWN';break;}
+          if(C[j]>hi*1.0035){breakIndex=j;breakDirection='UP';break; }
+          if(C[j]<lo*0.9965){breakIndex=j;breakDirection='DOWN';break; }
         }
 
-        let breakoutVolumeRatio=0,breakoutHeld=false,retest=false,expansionPct=0,expansionMultiple=0,postBreakExtreme=null;
+        let breakoutVolumeRatio=0,breakoutHeld=false,retest=false,expansionPct=0,expansionMultiple=0,postBreakExtreme=null,holdBars=0,breakoutRsi=null;
         if(breakIndex>=0){
           const baseVol=avg(V.slice(Math.max(start,breakIndex-8),breakIndex));
           breakoutVolumeRatio=baseVol>0?V[breakIndex]/baseVol:0;
+          breakoutRsi=rsiFromCloses(C.slice(0,breakIndex+1),14);
+          // Acceptance must come from candles AFTER the breakout candle.
+          // One breakout close alone is only DEVELOPING, never confirmed.
+          const subsequentCloses=C.slice(breakIndex+1);
+          const countConsecutiveHolds=(isHeld)=>{
+            let run=0,bestRun=0;
+            for(const close of subsequentCloses){
+              if(isHeld(close)){run++;bestRun=Math.max(bestRun,run);}
+              else run=0;
+            }
+            return bestRun;
+          };
           if(breakDirection==='UP'){
             postBreakExtreme=Math.max(...H.slice(breakIndex));
             expansionPct=pct(postBreakExtreme,hi);
-            const holdBars=C.slice(breakIndex).filter(x=>x>hi*1.001).length;
-            breakoutHeld=holdBars>=Math.min(3,Math.max(1,completed-breakIndex));
+            holdBars=countConsecutiveHolds(x=>x>hi*1.001);
+            breakoutHeld=holdBars>=2;
             retest=L.slice(breakIndex+1).some(x=>x>=hi*(1-0.012)&&x<=hi*(1+0.012));
           }else{
             postBreakExtreme=Math.min(...L.slice(breakIndex));
             expansionPct=Math.abs(pct(postBreakExtreme,lo));
-            const holdBars=C.slice(breakIndex).filter(x=>x<lo*0.999).length;
-            breakoutHeld=holdBars>=Math.min(3,Math.max(1,completed-breakIndex));
+            holdBars=countConsecutiveHolds(x=>x<lo*0.999);
+            breakoutHeld=holdBars>=2;
             retest=H.slice(breakIndex+1).some(x=>x>=lo*(1-0.012)&&x<=lo*(1+0.012));
           }
           expansionMultiple=rangePct>0?expansionPct/rangePct:0;
@@ -10612,10 +10636,10 @@ function calculateBoxBaseFoundUncached(item){
 
         const candidate={
           start,end,len,hi,lo,mid,rangePct,highTouches,lowTouches,firstRange,secondRange,contraction,relSD,containment,
-          hh,hl,lh,ll,volumeQuiet,score:quality,breakIndex,breakDirection,breakoutVolumeRatio,breakoutHeld,retest,expansionPct,expansionMultiple,postBreakExtreme,
+          hh,hl,lh,ll,volumeQuiet,score:quality,breakIndex,breakDirection,breakoutVolumeRatio,breakoutHeld,holdBars,retest,expansionPct,expansionMultiple,postBreakExtreme,breakoutRsi,boxRsi,rsiStable,
           currentNearTop,currentNearBottom,currentInside,
-          trendDirection:candidateBullish?'BULLISH FORMATION':'BEARISH FORMATION',
-          bullishTrend:candidateBullish,bearishTrend:candidateBearish,
+          trendDirection:candidateBullish?'BULLISH FORMATION':candidateBearish?'BEARISH FORMATION':'NEUTRAL / CONSOLIDATING',
+          bullishTrend:candidateBullish,bearishTrend:candidateBearish,neutralTrend:candidateNeutral,
           emaCompression,emaSpreadStart,emaSpreadEnd,ema14Net,ema21Net,ema50Net,ema14Recent,ema21Recent,ema50Recent,startBull,startBear,endBull,endBear
         };
 
@@ -10682,11 +10706,19 @@ function calculateBoxBaseFoundUncached(item){
     if(best.contraction>=0.12)reasons.push(`Range contraction ${(best.contraction*100).toFixed(0)}%`);
     if(best.relSD<=4)reasons.push(`Volatility compressed (${best.relSD.toFixed(2)}% relSD)`);
     if(accum>=45)reasons.push(`Accumulation context ${Math.round(accum)}%`);
+    reasons.push(`RSI14 ${Number.isFinite(best.boxRsi)?best.boxRsi.toFixed(1):'unavailable'} ${best.rsiStable?'(neutral/stable context)':'(momentum context; not a hard gate)'}`);
+    reasons.push(`Volume contraction ${Math.round(best.volumeQuiet*100)}% versus early box candles`);
+    reasons.push('Box boundaries use the highest wick and lowest wick from the same candidate range.');
+    if(best.breakIndex>=0)reasons.push(`Breakout volume ${best.breakoutVolumeRatio.toFixed(2)}× pre-break average; ${best.breakoutVolumeRatio>=1.4?'volume expansion present':'volume expansion not established'}.`);
+    if(best.breakIndex>=0)reasons.push(`Acceptance: ${best.holdBars||0} subsequent completed closes beyond boundary; ${best.breakoutHeld?'minimum two-close hold met':'waiting for two-close hold'}.`);
+    if(best.breakIndex>=0)reasons.push(`Retest ${best.retest?'observed':'not yet observed'}; retest is supporting evidence, not a mandatory condition.`);
 
     let state='🟡 BOX BASE FOUND — DEVELOPING',code='DEVELOPING';
     let trigger=best.bullishTrend
-      ?`Watch for a completed 15m close above Box High ${best.hi.toPrecision(8)}.`
-      :`Watch for a completed 15m close below Box Low ${best.lo.toPrecision(8)}.`;
+      ?`Bullish EMA context: watch for a completed 15m close above Box High ${best.hi.toPrecision(8)}.`
+      :best.bearishTrend
+        ?`Bearish EMA context: watch for a completed 15m close below Box Low ${best.lo.toPrecision(8)}.`
+        :`Neutral base: wait for a completed 15m close above Box High ${best.hi.toPrecision(8)} or below Box Low ${best.lo.toPrecision(8)}.`;
 
     if(best.breakIndex>=0){
       if(best.breakoutHeld&&(best.expansionPct>=Math.max(5,best.rangePct*0.5)||best.expansionMultiple>=0.75)){
@@ -10716,6 +10748,10 @@ function calculateBoxBaseFoundUncached(item){
       state='🟡 BOX BASE FOUND — LOWER-BOUNDARY WATCH';
       code='BREAKDOWN_WATCH_DOWN';
       trigger=`Price is in the lower box area. Watch for a completed 15m close below ${best.lo.toPrecision(8)}.`;
+    }else if(best.currentInside&&best.neutralTrend){
+      state='🟡 BOX BASE FOUND — NEUTRAL RANGE / BREAKOUT WATCH';
+      code='DEVELOPING';
+      trigger=`Neutral consolidation: wait for a completed 15m close above ${best.hi.toPrecision(8)} or below ${best.lo.toPrecision(8)}.`;
     }
 
     const confidence=Math.max(10,Math.min(98,Math.round(score)));
@@ -10729,12 +10765,12 @@ function calculateBoxBaseFoundUncached(item){
         sessionStart,sessionEnd,sessionLabel,sessionCandles:completed
       },
       structure:{hh:best.hh,hl:best.hl,lh:best.lh,ll:best.ll},
-      breakout:{detected:best.breakIndex>=0,direction:best.breakDirection,index:best.breakIndex,price:best.breakIndex>=0?C[best.breakIndex]:null,time:best.breakIndex>=0&&sessionBars[best.breakIndex]?Number(sessionBars[best.breakIndex][6]||sessionBars[best.breakIndex][0]):null,volumeRatio:best.breakoutVolumeRatio,held:best.breakoutHeld,retest:best.retest},
+      breakout:{detected:best.breakIndex>=0,direction:best.breakDirection,index:best.breakIndex,price:best.breakIndex>=0?C[best.breakIndex]:null,time:best.breakIndex>=0&&sessionBars[best.breakIndex]?Number(sessionBars[best.breakIndex][6]||sessionBars[best.breakIndex][0]):null,volumeRatio:best.breakoutVolumeRatio,held:best.breakoutHeld,holdBars:best.holdBars||0,retest:best.retest,volumeConfirmed:best.breakoutVolumeRatio>=1.4,rsi14:best.breakoutRsi,rsiAligned:best.breakDirection==='UP'?Number(best.breakoutRsi)>=50:best.breakDirection==='DOWN'?Number(best.breakoutRsi)<=50:false},
       expansion:{pct:best.expansionPct,multiple:best.expansionMultiple,postBreakExtreme:best.postBreakExtreme},
       meta:{
         price,sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,
         accumulationConfidence:accum,ema14,ema21,ema50,ema14Slope,ema21Slope,ema50Slope,
-        emaBull,emaTurning,bullishTrend,bearishTrend,trendDirection
+        emaBull,emaTurning,bullishTrend,bearishTrend,neutralTrend:!!best.neutralTrend,trendDirection
       }
     };
   }catch(e){
@@ -10753,9 +10789,11 @@ function calculateBoxBaseFound(item){
   if(!item || typeof item!=='object') return calculateBoxBaseFoundUncached(item||{});
   const bars=Array.isArray(item.k15m)?item.k15m:[];
   const last=bars.length?bars[bars.length-1]:null;
-  const now=new Date(); now.setHours(8,0,0,0);
-  if(now.getTime()>Date.now()) now.setDate(now.getDate()-1);
-  const signature=[bars.length,Number(last?.[0]||0),Number(last?.[6]||0),Number(last?.[4]||0),now.getTime()].join('|');
+  const nowTs=Date.now(),phNow=new Date(nowTs+8*60*60*1000);
+  phNow.setUTCHours(8,0,0,0);
+  let sessionKey=phNow.getTime()-8*60*60*1000;
+  if(sessionKey>nowTs)sessionKey-=24*60*60*1000;
+  const signature=[bars.length,Number(last?.[0]||0),Number(last?.[6]||0),Number(last?.[4]||0),sessionKey].join('|');
   const cached=boxBaseSharedCache.get(item);
   if(cached&&cached.signature===signature) return cached.value;
   const value=calculateBoxBaseFoundUncached(item);
@@ -10825,7 +10863,7 @@ function renderBoxBaseFound(item){
   const tone=/EXPANSION_CONFIRMED|BREAKOUT_CONFIRMED|BREAKDOWN_CONFIRMED/.test(String(b.code))?'#2dd4bf':/DEVELOPING|WATCH/.test(String(b.code))?'#ff9f43':b.code==='ERROR'||b.code==='NONE'||b.code==='INSUFFICIENT'?'#9fb3cc':'#ffd966';
   const fmt=v=>Number.isFinite(Number(v))?(Number(v)<1?Number(v).toPrecision(7):Number(v).toFixed(6)):'—';
   return `<div class="recBox" style="margin-top:10px;border-left:4px solid ${tone};background:rgba(255,255,255,.035)">
-    <div style="font-size:16px;font-weight:950">📦 BOX BASE FOUND — ${b.confidence||0}%</div>
+    <div style="font-size:16px;font-weight:950">📦 BOX BASE EVIDENCE SCORE — ${b.confidence||0}/100</div>
     <div style="font-size:18px;font-weight:950;color:${tone};margin-top:3px">${mspEscape(b.state||'⚪ UNKNOWN')}</div>
     <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(255,255,255,.12);border-radius:8px;background:rgba(0,0,0,.12)">
       <div><strong>📦 Box Price Range</strong></div>
@@ -10837,11 +10875,11 @@ function renderBoxBaseFound(item){
     <div style="margin-top:5px"><strong>Boundary tests:</strong> Resistance ${box.highTouches||0} • Support ${box.lowTouches||0} • Containment ${Number.isFinite(Number(box.containmentPct))?Number(box.containmentPct).toFixed(0):'—'}% • Contraction ${Number.isFinite(Number(box.contractionPct))?Number(box.contractionPct).toFixed(0):'—'}%</div>
     <div style="margin-top:5px"><strong>Inside-box structure:</strong> HH ${st.hh||0} • HL ${st.hl||0} • LH ${st.lh||0} • LL ${st.ll||0}</div>
     <div style="margin-top:5px"><strong>EMA context:</strong> ${m.emaBull?'🟢 EMA14 > EMA21 > EMA50':m.emaTurning?'🟡 EMA turning / transitioning':'⚪ Mixed'} • Accumulation ${Number.isFinite(Number(m.accumulationConfidence))?Math.round(Number(m.accumulationConfidence)):'—'}%</div>
-    <div style="margin-top:5px"><strong>Breakout:</strong> ${br.detected?'✅ Detected':'⏳ Not confirmed'}${br.detected?` • ${br.time?new Date(Number(br.time)).toLocaleString():'time unavailable'} • Volume ×${Number(br.volumeRatio||0).toFixed(2)} • Hold ${br.held?'Yes':'Developing'} • Retest ${br.retest?'Seen':'Not seen'}`:''}</div>
+    <div style="margin-top:5px"><strong>Breakout:</strong> ${br.detected?'⚠️ Close outside box detected':'⏳ Not detected'}${br.detected?` • ${br.time?new Date(Number(br.time)).toLocaleString():'time unavailable'} • Volume ×${Number(br.volumeRatio||0).toFixed(2)} (${br.volumeConfirmed?'stronger':'not elevated'}) • RSI14 ${Number.isFinite(Number(br.rsi14))?Number(br.rsi14).toFixed(1):'—'} (${br.rsiAligned?'directional momentum aligned':'momentum not aligned'}) • Subsequent closes held ${Number(br.holdBars||0)} • Acceptance ${br.held?'Confirmed':'Developing'} • Retest ${br.retest?'Seen':'Not seen'}`:''}</div>
     <div style="margin-top:5px"><strong>Expansion:</strong> ${br.detected?`${Number(ex.pct||0).toFixed(2)}% ${br.direction==='DOWN'?'below Box Low':'beyond Box High'} • ${Number(ex.multiple||0).toFixed(2)}× box range`:'Awaiting breakout'}</div>
     <div style="margin-top:7px"><strong>🎯 Next check:</strong> ${mspEscape(b.trigger||'Wait for structural confirmation.')}</div>
     <div class="small" style="margin-top:7px"><strong>Evidence:</strong> ${(b.reasons||[]).join(' • ')||'No box evidence available.'}</div>
-    <div class="small" style="margin-top:6px;color:var(--muted)">This detector describes price structure. It does not treat a box or breakout as a guaranteed outcome.</div>
+    <div class="small" style="margin-top:6px;color:var(--muted)">Evidence score is a weighted checklist, not a probability or guarantee. A breakout close is only developing until at least two subsequent completed 15m closes hold outside the same box. Volume and retest are additional confirmation evidence.</div>
   </div>`;
 }
 window.renderBoxBaseFound=renderBoxBaseFound;
