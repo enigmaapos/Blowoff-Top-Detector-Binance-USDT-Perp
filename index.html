@@ -1120,7 +1120,20 @@ body.authLocked{overflow:hidden}
             <option value="EXPANSION_CONFIRMED_DOWN">🔴 BOX BASE FOUND — BEARISH BREAKDOWN + EXPANSION</option>
             <option value="ERROR">⚪ BOX BASE — ENGINE ERROR</option>
           </select>
-          <div class="dashboardHint">Filters every Box Base state produced by the same Box Base Found engine. Breakout states use the most recent qualifying breakout in the current session. Local filter only.</div>
+          <div class="dashboardHint">Filters the independently calculated Box Base state for the selected timeframe. Each timeframe uses its own completed candles; changing either filter does not trigger a new scan.</div>
+        </div>
+        <div class="controlItem">
+          <label class="controlLabel">🕒 Box Base Timeframe Filter</label>
+          <select id="boxBaseTimeframeFilter">
+            <option value="ALL">All Box Base Timeframes</option>
+            <option value="15m">15M — Philippine session</option>
+            <option value="1h">1H</option>
+            <option value="4h">4H</option>
+            <option value="8h">8H</option>
+            <option value="12h">12H</option>
+            <option value="1d">1D</option>
+          </select>
+          <div class="dashboardHint">Choose which independently detected timeframe to filter. This is a local result filter and does not trigger a new scan.</div>
         </div>
         <div class="controlItem">
           <label class="controlLabel">🧹 Filter Controls</label>
@@ -1451,6 +1464,7 @@ const el = {
   smcBreakerFilter: document.getElementById('smcBreakerFilter'),
   smcDirectionFilter: document.getElementById('smcDirectionFilter'),
   boxBaseFilter: document.getElementById('boxBaseFilter'),
+  boxBaseTimeframeFilter: document.getElementById('boxBaseTimeframeFilter'),
   resetFiltersBtn: document.getElementById('resetFiltersBtn'),
   filterStatus: document.getElementById('filterStatus')
 };
@@ -7040,23 +7054,20 @@ function filterResultsForDist(results) {
     filtered = filtered.filter(r => String(r?.smcBreakerBlock?.direction || 'NONE').toUpperCase() === smcDirection);
   }
 
-  // Dedicated Box Base state filter. It uses the exact same Box Base Found
-  // engine rendered inside each result, so the filter cannot drift from the
-  // displayed state. Every detector state is selectable. Breakout states use
-  // the detector's most recent qualifying breakout in the current session.
-  // No extra Binance request is made.
+  // Independent Box Base timeframe/state filter. Each selected detector reads
+  // its own completed candles and cached result; no Binance request is made.
   const boxBaseFilter = el.boxBaseFilter ? el.boxBaseFilter.value : 'ALL';
-  if (boxBaseFilter !== 'ALL') {
-    filtered = filtered.filter(r => {
+  const boxBaseTimeframeFilter = el.boxBaseTimeframeFilter ? el.boxBaseTimeframeFilter.value : 'ALL';
+  if (boxBaseFilter !== 'ALL' || boxBaseTimeframeFilter !== 'ALL') {
+    const selectedTfs = boxBaseTimeframeFilter === 'ALL'
+      ? BOX_BASE_TIMEFRAMES
+      : [String(boxBaseTimeframeFilter).toLowerCase()];
+    filtered = filtered.filter(r => selectedTfs.some(tf => {
       try {
-        const b = typeof calculateBoxBaseFound === 'function'
-          ? calculateBoxBaseFound(r || {})
-          : null;
-        const code = String(b?.code || '').toUpperCase();
-        return code === String(boxBaseFilter).toUpperCase();
-      } catch (_) {}
-      return false;
-    });
+        const b=calculateBoxBaseFoundForTimeframe(r||{},tf);
+        return !!b && (boxBaseFilter==='ALL' || String(b.code||'').toUpperCase()===String(boxBaseFilter).toUpperCase());
+      } catch (_) { return false; }
+    }));
   }
 
   if (!showOnlyDist) return filtered;
@@ -7081,7 +7092,7 @@ function getActiveResultFilterSummary(){
   const fields=[
     ['correctionAuthorityFilter','Correction authority'],['biasFilter','Bias'],['marketStructureFilter','Unified Trend'],
     ['emaStructureFilter','EMA'],['unifiedCycleFilter','15m Cycle Map'],['unifiedCycle4hFilter','4H Cycle Map'],['unifiedCycle8hFilter','8H Cycle Map'],['unifiedCycle12hFilter','12H Cycle Map'],['unifiedCycle1dFilter','1D Cycle Map'],['reversalStateFilter','Reversal'],
-    ['boxBaseFilter','Box Base'],['traderDecisionFilter','Trader Decision'],
+    ['boxBaseFilter','Box Base State'],['boxBaseTimeframeFilter','Box Base Timeframe'],['traderDecisionFilter','Trader Decision'],
     ['srTestFilter','S/R Test'],['fundingFilter','Funding'],['marketExhaustionFilter','Exhaustion'],
     ['hvdFilter','HVD'],['rsi15SessionFilter','15m RSI'],['rsi4h1wFilter','4H RSI'],
     ['rsi8h1mFilter','8H RSI'],['liquidityFilter','Liquidity'],['accumDoubleTopFilter','Double Top'],
@@ -7106,7 +7117,7 @@ function updateResultFilterStatus(){
 function resetAllResultFilters(){
   [
     'correctionAuthorityFilter','biasFilter','marketStructureFilter','emaStructureFilter','unifiedCycleFilter','unifiedCycle4hFilter','unifiedCycle8hFilter','unifiedCycle12hFilter','unifiedCycle1dFilter',
-    'reversalStateFilter','boxBaseFilter','traderDecisionFilter','srTestFilter',
+    'reversalStateFilter','boxBaseFilter','boxBaseTimeframeFilter','traderDecisionFilter','srTestFilter',
     'fundingFilter','marketExhaustionFilter','hvdFilter','rsi15SessionFilter','rsi4h1wFilter',
     'rsi8h1mFilter','liquidityFilter','accumDoubleTopFilter','smcBreakerFilter','smcDirectionFilter'
   ].forEach(id=>{const x=document.getElementById(id);if(x)x.value='ALL';});
@@ -7441,9 +7452,8 @@ if (el.unifiedCycle1dFilter) el.unifiedCycle1dFilter.addEventListener('change',(
 if (el.reversalStateFilter) {
   el.reversalStateFilter.addEventListener('change', () => { updateResultFilterStatus(); renderActiveView(true); });
 }
-if (el.boxBaseFilter) {
-  el.boxBaseFilter.addEventListener('change', () => { updateResultFilterStatus(); renderActiveView(true); });
-}
+if (el.boxBaseFilter) el.boxBaseFilter.addEventListener('change', () => { updateResultFilterStatus(); renderActiveView(true); });
+if (el.boxBaseTimeframeFilter) el.boxBaseTimeframeFilter.addEventListener('change', () => { updateResultFilterStatus(); renderActiveView(true); });
 if (el.resetFiltersBtn) el.resetFiltersBtn.addEventListener('click', resetAllResultFilters);
 if (el.smcBreakerFilter) {
   el.smcBreakerFilter.addEventListener('change', () => {
@@ -10322,28 +10332,28 @@ function renderUnifiedCycleMap(u,timeframe='15M'){
    cycle engine remains authoritative while this detector describes the
    specific "box/base" geometry seen on the chart.
    ========================================================== */
-function calculateBoxBaseFoundUncached(item){
+function calculateBoxBaseFoundUncached(item,timeframe='15m'){
   try{
     const r=item||{};
-    const raw=Array.isArray(r.k15m)?r.k15m:[];
+    const tf=String(timeframe||'15m').toLowerCase();
+    const tfConfig={
+      '15m':{key:'k15m',label:'15M'},
+      '1h':{key:'k1h',label:'1H'},
+      '4h':{key:'k4hCycleBars',fallback:'k4h',label:'4H'},
+      '8h':{key:'k8hCycleBars',label:'8H'},
+      '12h':{key:'k12hCycleBars',label:'12H'},
+      '1d':{key:'k1dCycleBars',fallback:'k1d',label:'1D'}
+    }[tf];
+    if(!tfConfig) throw new Error('Unsupported Box Base timeframe: '+tf);
+    const source=Array.isArray(r[tfConfig.key])?r[tfConfig.key]:(tfConfig.fallback&&Array.isArray(r[tfConfig.fallback])?r[tfConfig.fallback]:[]);
     const now=Date.now();
 
     /*
-      DAY-TRADING BOX SESSION
-      ------------------------
-      One and only one session is evaluated at a time:
-        08:00 local time today -> 08:00 local time tomorrow.
-
-      The detector starts with the first 15m candle at 08:00 and evaluates
-      progressively after every completed 15m candle. There is NO 40-candle
-      minimum and NO rolling history across the 08:00 boundary.
-
-      The EMA formation follows the reference box:
-        directional EMA backbone -> compression/convergence -> stabilization/
-        turn -> re-expansion/breakout.
+      Every timeframe runs the same detector against its own completed candles.
+      15M preserves the Philippine 08:00–08:00 session rule. Higher timeframes
+      use a rolling window of up to 80 completed candles so multi-day boxes can
+      form on 1H through 1D without being cut off by the intraday session.
     */
-    // Binance timestamps are UTC. Apply a fixed UTC+8 offset so the
-    // 08:00–08:00 Philippine session is identical on every device timezone.
     const PH_OFFSET_MS=8*60*60*1000;
     function getSessionStart(ts){
       const phDate=new Date(ts+PH_OFFSET_MS);
@@ -10352,37 +10362,32 @@ function calculateBoxBaseFoundUncached(item){
       if(start>ts) start-=24*60*60*1000;
       return start;
     }
-    function getSessionEnd(startTs){ return startTs+24*60*60*1000; }
-
-    const sessionStart=getSessionStart(now);
-    const sessionEnd=getSessionEnd(sessionStart);
-
-    // Hard session boundary: only candles OPENED at/after 08:00 and before
-    // the next 08:00 are eligible. A candle must also be fully completed.
-    const sessionBars=raw
-      .filter(k=>{
-        const openTs=Number(k?.[0]);
-        const closeTs=Number(k?.[6]);
-        return Number.isFinite(openTs)&&Number.isFinite(closeTs)&&
-          openTs>=sessionStart&&openTs<sessionEnd&&closeTs<=now;
-      })
-      .sort((a,b)=>Number(a[0])-Number(b[0]));
-
-    const sessionLabel=new Date(sessionStart+PH_OFFSET_MS).toISOString().slice(0,10)+' PH';
+    const allCompletedBars=source.filter(k=>{
+      const openTs=Number(k?.[0]),closeTs=Number(k?.[6]);
+      return Array.isArray(k)&&Number.isFinite(openTs)&&Number.isFinite(closeTs)&&closeTs<=now&&
+        [1,2,3,4,5].every(i=>Number.isFinite(Number(k[i])));
+    }).sort((a,b)=>Number(a[0])-Number(b[0]));
+    const sessionStart=tf==='15m'?getSessionStart(now):null;
+    const sessionEnd=sessionStart===null?null:sessionStart+24*60*60*1000;
+    const eligibleBars=tf==='15m'
+      ? allCompletedBars.filter(k=>Number(k[0])>=sessionStart&&Number(k[0])<sessionEnd)
+      : allCompletedBars.slice(-80);
+    const sessionBars=eligibleBars;
+    const sessionLabel=tf==='15m'
+      ? new Date(sessionStart+PH_OFFSET_MS).toISOString().slice(0,10)+' PH'
+      : `Rolling ${sessionBars.length} completed ${tfConfig.label} candles`;
     const completed=sessionBars.length;
+    const timeframeLabel=tfConfig.label;
 
     if(completed<1){
       return {
-        state:'⚪ BOX BASE — SESSION STARTING',
-        code:'SESSION_START',
-        score:0,
-        confidence:0,
-        reasons:[`08:00 session ${sessionLabel} has started; waiting for the first completed 15m candle.`],
-        trigger:'Monitor the 15m candles from 08:00 onward. No prior-session candles are used.',
-        timeframe:'15m',
-        box:{sessionStart,sessionEnd,candles:0},
+        state:tf==='15m'?'⚪ BOX BASE — SESSION STARTING':`⚪ ${timeframeLabel} BOX BASE — WAITING FOR COMPLETED CANDLES`,
+        code:'SESSION_START',score:0,confidence:0,
+        reasons:[`No completed ${timeframeLabel} candles are available for Box Base analysis.`],
+        trigger:`Wait for the next completed ${timeframeLabel} candle.`,
+        timeframe:tf,box:{sessionStart,sessionEnd,candles:0},
         structure:{},breakout:{},expansion:{},
-        meta:{sessionStart,sessionEnd,sessionLabel,sessionCandles:0}
+        meta:{sessionStart,sessionEnd,sessionLabel,sessionCandles:0,timeframe:tf}
       };
     }
 
@@ -10391,7 +10396,7 @@ function calculateBoxBaseFoundUncached(item){
     const L=sessionBars.map(k=>Number(k[3]));
     const C=sessionBars.map(k=>Number(k[4]));
     const V=sessionBars.map(k=>Number(k[5]));
-    if(![...H,...L,...C,...V].every(Number.isFinite)) throw new Error('Invalid 15m OHLCV data');
+    if(![...H,...L,...C,...V].every(Number.isFinite)) throw new Error(`Invalid ${timeframeLabel} OHLCV data`);
 
     const price=Number(r.closeNow)||C.at(-1);
     const pct=(a,b)=>b?((a-b)/b)*100:0;
@@ -10438,9 +10443,13 @@ function calculateBoxBaseFoundUncached(item){
       return out;
     }
 
-    const ema14Series=emaSeries(C,14);
-    const ema21Series=emaSeries(C,21);
-    const ema50Series=emaSeries(C,50);
+    const emaSourceCloses=tf==='15m'?C:allCompletedBars.map(k=>Number(k[4]));
+    const ema14Full=emaSeries(emaSourceCloses,14);
+    const ema21Full=emaSeries(emaSourceCloses,21);
+    const ema50Full=emaSeries(emaSourceCloses,50);
+    const ema14Series=ema14Full.slice(-completed);
+    const ema21Series=ema21Full.slice(-completed);
+    const ema50Series=ema50Full.slice(-completed);
     const ema14=ema14Series.at(-1)||0,ema21=ema21Series.at(-1)||0,ema50=ema50Series.at(-1)||0;
     const slopeLookback=Math.min(8,Math.max(2,completed-1));
     const ema14Slope=slope(ema14Series,slopeLookback);
@@ -10462,15 +10471,15 @@ function calculateBoxBaseFoundUncached(item){
         state:'⚪ BOX BASE — FORMING',
         code:'FORMING',score:0,confidence:0,
         reasons:[
-          `${completed} completed 15m candle${completed===1?'':'s'} since 08:00`,
+          `${completed} completed ${timeframeLabel} candles available`,
           `Session high ${hi.toPrecision(8)} / low ${lo.toPrecision(8)}`,
           `EMA14 ${bullishEMA?'above':bearishEMA?'below':'not clearly separated from'} EMA21/EMA50`
         ],
-        trigger:'Keep monitoring the same 08:00–08:00 session. The detector will evaluate the box after each completed 15m candle.',
-        timeframe:'15m',
-        box:{high:hi,low:lo,rangePct:pct(hi,lo),candles:completed,sessionStart,sessionEnd},
+        trigger:`Keep monitoring completed ${timeframeLabel} candles. The detector evaluates this timeframe independently.`,
+        timeframe:tf,
+        box:{high:hi,low:lo,rangePct:pct(hi,lo),candles:completed,sessionStart,sessionEnd,sessionLabel},
         structure:{},breakout:{},expansion:{},
-        meta:{sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,price,ema14,ema21,ema50,ema14Slope,ema21Slope,ema50Slope,bullishTrend,bearishTrend,trendDirection}
+        meta:{sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,timeframe:tf,price,ema14,ema21,ema50,ema14Slope,ema21Slope,ema50Slope,bullishTrend,bearishTrend,trendDirection}
       };
     }
 
@@ -10670,16 +10679,16 @@ function calculateBoxBaseFoundUncached(item){
         state:'⚪ NO BOX BASE FOUND — MONITORING SESSION',
         code:'NONE',score:0,confidence:0,
         reasons:[
-          `${completed} completed 15m candles evaluated from 08:00 only`,
+          `${completed} completed ${timeframeLabel} candles evaluated`,
           `Session high ${hi.toPrecision(8)} / low ${lo.toPrecision(8)}`,
           `EMA14 ${ema14.toPrecision(8)} • EMA21 ${ema21.toPrecision(8)} • EMA50 ${ema50.toPrecision(8)}`,
           'Waiting for the high/low range plus the EMA compression → stabilization formation.'
         ],
-        trigger:'Continue evaluating each completed 15m candle within the current 08:00–08:00 session. Previous sessions are excluded.',
-        timeframe:'15m',
-        box:{high:hi,low:lo,rangePct:pct(hi,lo),candles:completed,sessionStart,sessionEnd},
+        trigger:`Continue evaluating each completed ${timeframeLabel} candle. Each timeframe has its own independent box range.`,
+        timeframe:tf,
+        box:{high:hi,low:lo,rangePct:pct(hi,lo),candles:completed,sessionStart,sessionEnd,sessionLabel},
         structure:{},breakout:{},expansion:{},
-        meta:{sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,price,ema14,ema21,ema50,ema14Slope,ema21Slope,ema50Slope,bullishTrend,bearishTrend,trendDirection}
+        meta:{sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,timeframe:tf,price,ema14,ema21,ema50,ema14Slope,ema21Slope,ema50Slope,bullishTrend,bearishTrend,trendDirection}
       };
     }
 
@@ -10692,9 +10701,9 @@ function calculateBoxBaseFoundUncached(item){
     else if(emaTurning)score=Math.min(100,score+2);
 
     const reasons=[];
-    reasons.push(`Session ${sessionLabel} • 08:00–08:00 local`);
-    reasons.push(`${best.len} completed 15m candles in detected box`);
-    reasons.push(`Box range ${best.rangePct.toFixed(2)}%`);
+    reasons.push(`${timeframeLabel} • ${sessionLabel}`);
+    reasons.push(`${best.len} completed ${timeframeLabel} candles in detected box`);
+    reasons.push(`Box range ${best.rangePct.toFixed(2)}% on ${timeframeLabel}`);
     reasons.push(`${best.highTouches} resistance touches / ${best.lowTouches} support touches`);
     reasons.push(`${best.trendDirection} EMA formation confirmed`);
     reasons.push(`EMA compression ${(best.emaCompression*100).toFixed(0)}% (${best.emaSpreadStart.toFixed(2)}% → ${best.emaSpreadEnd.toFixed(2)}%)`);
@@ -10715,10 +10724,10 @@ function calculateBoxBaseFoundUncached(item){
 
     let state='🟡 BOX BASE FOUND — DEVELOPING',code='DEVELOPING';
     let trigger=best.bullishTrend
-      ?`Bullish EMA context: watch for a completed 15m close above Box High ${best.hi.toPrecision(8)}.`
+      ?`Bullish EMA context: watch for a completed ${timeframeLabel} close above Box High ${best.hi.toPrecision(8)}.`
       :best.bearishTrend
-        ?`Bearish EMA context: watch for a completed 15m close below Box Low ${best.lo.toPrecision(8)}.`
-        :`Neutral base: wait for a completed 15m close above Box High ${best.hi.toPrecision(8)} or below Box Low ${best.lo.toPrecision(8)}.`;
+        ?`Bearish EMA context: watch for a completed ${timeframeLabel} close below Box Low ${best.lo.toPrecision(8)}.`
+        :`Neutral base: wait for a completed ${timeframeLabel} close above Box High ${best.hi.toPrecision(8)} or below Box Low ${best.lo.toPrecision(8)}.`;
 
     if(best.breakIndex>=0){
       if(best.breakoutHeld&&(best.expansionPct>=Math.max(5,best.rangePct*0.5)||best.expansionMultiple>=0.75)){
@@ -10731,8 +10740,8 @@ function calculateBoxBaseFoundUncached(item){
         state=best.breakDirection==='UP'?'🟢 BOX BASE FOUND — BULLISH BREAKOUT CONFIRMED':'🔴 BOX BASE FOUND — BEARISH BREAKDOWN CONFIRMED';
         code=best.breakDirection==='UP'?'BREAKOUT_CONFIRMED_UP':'BREAKDOWN_CONFIRMED_DOWN';
         trigger=best.breakDirection==='UP'
-          ?`15m close above Box High ${best.hi.toPrecision(8)} with price holding above the range.`
-          :`15m close below Box Low ${best.lo.toPrecision(8)} with price holding below the range.`;
+          ?`${timeframeLabel} close above Box High ${best.hi.toPrecision(8)} with price holding above the range.`
+          :`${timeframeLabel} close below Box Low ${best.lo.toPrecision(8)} with price holding below the range.`;
       }else{
         state=best.breakDirection==='UP'?'🟠 BOX BASE FOUND — BULLISH BREAKOUT / RETEST DEVELOPING':'🟠 BOX BASE FOUND — BEARISH BREAKDOWN / RETEST DEVELOPING';
         code=best.breakDirection==='UP'?'BREAKOUT_DEVELOPING_UP':'BREAKDOWN_DEVELOPING_DOWN';
@@ -10743,40 +10752,40 @@ function calculateBoxBaseFoundUncached(item){
     }else if(best.currentInside&&best.currentNearTop&&best.bullishTrend){
       state='🟡 BOX BASE FOUND — UPPER-BOUNDARY WATCH';
       code='BREAKOUT_WATCH_UP';
-      trigger=`Price is in the upper box area. Watch for a completed 15m close above ${best.hi.toPrecision(8)}.`;
+      trigger=`Price is in the upper box area. Watch for a completed ${timeframeLabel} close above ${best.hi.toPrecision(8)}.`;
     }else if(best.currentInside&&best.currentNearBottom&&best.bearishTrend){
       state='🟡 BOX BASE FOUND — LOWER-BOUNDARY WATCH';
       code='BREAKDOWN_WATCH_DOWN';
-      trigger=`Price is in the lower box area. Watch for a completed 15m close below ${best.lo.toPrecision(8)}.`;
+      trigger=`Price is in the lower box area. Watch for a completed ${timeframeLabel} close below ${best.lo.toPrecision(8)}.`;
     }else if(best.currentInside&&best.neutralTrend){
       state='🟡 BOX BASE FOUND — NEUTRAL RANGE / BREAKOUT WATCH';
       code='DEVELOPING';
-      trigger=`Neutral consolidation: wait for a completed 15m close above ${best.hi.toPrecision(8)} or below ${best.lo.toPrecision(8)}.`;
+      trigger=`Neutral consolidation: wait for a completed ${timeframeLabel} close above ${best.hi.toPrecision(8)} or below ${best.lo.toPrecision(8)}.`;
     }
 
     const confidence=Math.max(10,Math.min(98,Math.round(score)));
     return {
       state,code,score:confidence,confidence,
-      reasons:reasons.slice(0,10),trigger,timeframe:'15m',
+      reasons:reasons.slice(0,10),trigger,timeframe:tf,
       box:{
         high:best.hi,low:best.lo,rangePct:best.rangePct,candles:best.len,
         startIndex:best.start,endIndex:best.end,highTouches:best.highTouches,lowTouches:best.lowTouches,
         containmentPct:best.containment*100,contractionPct:best.contraction*100,relativeSD:best.relSD,
-        sessionStart,sessionEnd,sessionLabel,sessionCandles:completed
+        sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,timeframe:tf
       },
       structure:{hh:best.hh,hl:best.hl,lh:best.lh,ll:best.ll},
       breakout:{detected:best.breakIndex>=0,direction:best.breakDirection,index:best.breakIndex,price:best.breakIndex>=0?C[best.breakIndex]:null,time:best.breakIndex>=0&&sessionBars[best.breakIndex]?Number(sessionBars[best.breakIndex][6]||sessionBars[best.breakIndex][0]):null,volumeRatio:best.breakoutVolumeRatio,held:best.breakoutHeld,holdBars:best.holdBars||0,retest:best.retest,volumeConfirmed:best.breakoutVolumeRatio>=1.4,rsi14:best.breakoutRsi,rsiAligned:best.breakDirection==='UP'?Number(best.breakoutRsi)>=50:best.breakDirection==='DOWN'?Number(best.breakoutRsi)<=50:false},
       expansion:{pct:best.expansionPct,multiple:best.expansionMultiple,postBreakExtreme:best.postBreakExtreme},
       meta:{
-        price,sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,
+        price,sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,timeframe:tf,
         accumulationConfidence:accum,ema14,ema21,ema50,ema14Slope,ema21Slope,ema50Slope,
         emaBull,emaTurning,bullishTrend,bearishTrend,neutralTrend:!!best.neutralTrend,trendDirection
       }
     };
   }catch(e){
     return {
-      state:'⚪ BOX BASE — ENGINE ERROR',code:'ERROR',score:0,confidence:0,
-      reasons:[`Box detector error: ${e.message}`],trigger:'Check the 15m market data and retry.',timeframe:'15m',
+      state:`⚪ ${String(tf||'BOX BASE').toUpperCase()} BOX BASE — ENGINE ERROR`,code:'ERROR',score:0,confidence:0,
+      reasons:[`${String(tf||'Box Base').toUpperCase()} detector error: ${e.message}`],trigger:`Check the ${String(tf||'timeframe')} market data and retry.`,timeframe:tf,
       box:{},structure:{},breakout:{},expansion:{}
     };
   }
@@ -10785,26 +10794,38 @@ function calculateBoxBaseFoundUncached(item){
 // the standalone Box Base panel read this same result; no duplicate detector
 // passes or additional market-data requests are introduced.
 const boxBaseSharedCache = new WeakMap();
-function calculateBoxBaseFound(item){
-  if(!item || typeof item!=='object') return calculateBoxBaseFoundUncached(item||{});
-  const bars=Array.isArray(item.k15m)?item.k15m:[];
-  const last=bars.length?bars[bars.length-1]:null;
-  const nowTs=Date.now(),phNow=new Date(nowTs+8*60*60*1000);
-  phNow.setUTCHours(8,0,0,0);
-  let sessionKey=phNow.getTime()-8*60*60*1000;
-  if(sessionKey>nowTs)sessionKey-=24*60*60*1000;
-  const signature=[bars.length,Number(last?.[0]||0),Number(last?.[6]||0),Number(last?.[4]||0),sessionKey].join('|');
-  const cached=boxBaseSharedCache.get(item);
-  if(cached&&cached.signature===signature) return cached.value;
-  const value=calculateBoxBaseFoundUncached(item);
-  boxBaseSharedCache.set(item,{signature,value});
+const BOX_BASE_TIMEFRAMES=['15m','1h','4h','8h','12h','1d'];
+function getBoxBaseBars(item,timeframe){
+  const key=({ '15m':'k15m','1h':'k1h','4h':'k4hCycleBars','8h':'k8hCycleBars','12h':'k12hCycleBars','1d':'k1dCycleBars'})[timeframe];
+  const fallback=({ '4h':'k4h','1d':'k1d'})[timeframe];
+  return Array.isArray(item?.[key])?item[key]:(fallback&&Array.isArray(item?.[fallback])?item[fallback]:[]);
+}
+function calculateBoxBaseFoundForTimeframe(item,timeframe='15m'){
+  const tf=String(timeframe||'15m').toLowerCase();
+  if(!item||typeof item!=='object')return calculateBoxBaseFoundUncached(item||{},tf);
+  const bars=getBoxBaseBars(item,tf),last=bars.length?bars[bars.length-1]:null;
+  const nowTs=Date.now();
+  const phSessionKey=tf==='15m'?Math.floor((nowTs+8*60*60*1000-8*60*60*1000)/86400000):0;
+  const signature=[bars.length,Number(last?.[0]||0),Number(last?.[6]||0),Number(last?.[4]||0),Number(item.closeNow||0),phSessionKey].join('|');
+  let byTf=boxBaseSharedCache.get(item);
+  if(!byTf){byTf=new Map();boxBaseSharedCache.set(item,byTf);}
+  const cached=byTf.get(tf);
+  if(cached&&cached.signature===signature)return cached.value;
+  const value=calculateBoxBaseFoundUncached(item,tf);
+  byTf.set(tf,{signature,value});
   return value;
 }
+function calculateAllBoxBaseTimeframes(item){
+  const out={};
+  for(const tf of BOX_BASE_TIMEFRAMES)out[tf]=calculateBoxBaseFoundForTimeframe(item,tf);
+  return out;
+}
+function calculateBoxBaseFound(item){return calculateBoxBaseFoundForTimeframe(item,'15m');}
 window.calculateBoxBaseFound=calculateBoxBaseFound;
+window.calculateBoxBaseFoundForTimeframe=calculateBoxBaseFoundForTimeframe;
+window.calculateAllBoxBaseTimeframes=calculateAllBoxBaseTimeframes;
 
-// Compare the ONE 15M Box Base with each existing Unified Market-Cycle map.
-// The higher timeframe does not calculate another box: it only confirms,
-// conflicts with, or remains neutral toward the shared 15M box direction.
+// Legacy cycle-direction comparison helper retained for compatibility; the active UI now displays independently calculated boxes per timeframe.
 function getBoxBaseCycleCheck(boxBase,cycle,timeframe){
   if(!cycle || cycle.authoritative===false || cycle.code==='ERROR' || cycle.code==='INSUFFICIENT_DATA')
     return {status:'DATA INSUFFICIENT',tone:'#9fb3cc',detail:`${timeframe} cycle data is not authoritative yet.`};
@@ -10836,50 +10857,46 @@ function getBoxBaseCycleCheck(boxBase,cycle,timeframe){
   return {status:'NEUTRAL — NOT CONFIRMED',tone:'#d6b45c',detail:`${timeframe} cycle is mixed and does not yet confirm the shared ${boxDirection==='UP'?'bullish':'bearish'} Box Base direction.`};
 }
 
-function renderBoxBaseCycleConfirmation(r,u15,u4){
-  const b=calculateBoxBaseFound(r||{});
-  const checks=[
-    ['15M',u15],['4H',u4],['8H',r?.unifiedMarketCycle8h],
-    ['12H',r?.unifiedMarketCycle12h],['1D',r?.unifiedMarketCycle1d]
-  ];
-  const rows=checks.map(([tf,cycle])=>{
-    const c=getBoxBaseCycleCheck(b,cycle,tf);
-    return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px 0;border-top:1px solid rgba(255,255,255,.08)">
-      <div style="min-width:42px;font-weight:950">${tf}</div>
-      <div style="flex:1"><div style="font-size:12px;font-weight:950;color:${c.tone}">${c.status}</div><div class="small" style="margin-top:3px;color:var(--muted)">${c.detail}</div></div>
-    </div>`;
+function renderBoxBaseCycleConfirmation(r){
+  const all=calculateAllBoxBaseTimeframes(r||{});
+  const rows=BOX_BASE_TIMEFRAMES.map(tf=>{
+    const b=all[tf]||{},box=b.box||{},br=b.breakout||{};
+    const label=tf.toUpperCase();
+    const tone=/EXPANSION_CONFIRMED|BREAKOUT_CONFIRMED|BREAKDOWN_CONFIRMED/.test(String(b.code))?'#2dd4bf':/DEVELOPING|WATCH/.test(String(b.code))?'#ff9f43':b.code==='ERROR'||b.code==='NONE'||b.code==='SESSION_START'?'#9fb3cc':'#ffd966';
+    const priceFmt=v=>Number.isFinite(Number(v))?(Number(v)<1?Number(v).toPrecision(7):Number(v).toFixed(6)):'—';
+    return `<details style="margin-top:7px;padding:8px 10px;border:1px solid rgba(255,255,255,.09);border-radius:9px;background:rgba(255,255,255,.018)">
+      <summary style="cursor:pointer;font-weight:900;display:flex;justify-content:space-between;gap:8px;align-items:center">
+        <span>${label} • ${b.confidence||0}/100</span><span style="color:${tone};text-align:right">${mspEscape(b.state||'UNAVAILABLE')}</span>
+      </summary>
+      <div class="small" style="margin-top:7px">Box High ${priceFmt(box.high)} • Box Low ${priceFmt(box.low)} • Range ${Number.isFinite(Number(box.rangePct))?Number(box.rangePct).toFixed(2)+'%':'—'} • ${box.candles||0} candles</div>
+      <div class="small" style="margin-top:4px">Breakout ${br.detected?(br.direction==='UP'?'UP':'DOWN')+' • '+(br.held?'accepted':'developing')+' • '+(br.holdBars||0)+' subsequent closes':'not detected'} • Retest ${br.retest?'seen':'not seen'}</div>
+      <div class="small" style="margin-top:4px">${(b.reasons||[]).slice(0,5).map(mspEscape).join(' • ')||'Waiting for sufficient consolidation evidence.'}</div>
+      <div class="small" style="margin-top:5px;color:var(--muted)">${tf==='15m'?'Uses the current Philippine 08:00–08:00 session.':'Uses its own rolling window of up to 60 completed candles.'} Breakout requires a completed candle and at least two subsequent completed closes beyond the same box.</div>
+    </details>`;
   }).join('');
-  const box=b.box||{};
   return `<div style="margin-top:10px;padding:11px;border:1px solid rgba(255,255,255,.12);border-radius:12px;background:rgba(255,255,255,.025)">
-    <div style="font-size:14px;font-weight:950">📦 ONE BOX BASE — MULTI-TIMEFRAME CYCLE CONFIRMATION</div>
-    <div class="small" style="margin-top:4px;color:var(--muted)">Single shared 15M box: ${Number.isFinite(Number(box.high))?Number(box.high).toPrecision(8):'—'} high / ${Number.isFinite(Number(box.low))?Number(box.low).toPrecision(8):'—'} low • ${b.state||'Box status unavailable'}</div>
+    <div style="font-size:14px;font-weight:950">📦 INDEPENDENT BOX BASE DETECTION — ALL TIMEFRAMES</div>
+    <div class="small" style="margin-top:4px;color:var(--muted)">Each timeframe has its own high/low range, consolidation evidence, EMA formation, breakout and acceptance status. Expand a timeframe to inspect its evidence.</div>
     ${rows}
-    <div class="small" style="margin-top:7px;color:var(--muted)">Each timeframe checks its own existing cycle direction against this same box. Alignment is not a trade entry; a breakout still requires completed-candle acceptance and the Final Decision Engine.</div>
+    <div class="small" style="margin-top:8px;color:var(--muted)">The 15M detector keeps the Philippine 08:00–08:00 session. 1H, 4H, 8H, 12H and 1D use rolling completed-candle windows. Higher-timeframe boxes are not copied from 15M and do not automatically confirm a lower-timeframe breakout.</div>
   </div>`;
 }
 
 function renderBoxBaseFound(item){
-  const b=calculateBoxBaseFound(item||{}), box=b.box||{}, st=b.structure||{}, br=b.breakout||{}, ex=b.expansion||{}, m=b.meta||{};
-  const tone=/EXPANSION_CONFIRMED|BREAKOUT_CONFIRMED|BREAKDOWN_CONFIRMED/.test(String(b.code))?'#2dd4bf':/DEVELOPING|WATCH/.test(String(b.code))?'#ff9f43':b.code==='ERROR'||b.code==='NONE'||b.code==='INSUFFICIENT'?'#9fb3cc':'#ffd966';
+  const b=calculateBoxBaseFound(item||{}),box=b.box||{},st=b.structure||{},br=b.breakout||{},ex=b.expansion||{},m=b.meta||{};
+  const tone=/EXPANSION_CONFIRMED|BREAKOUT_CONFIRMED|BREAKDOWN_CONFIRMED/.test(String(b.code))?'#2dd4bf':/DEVELOPING|WATCH/.test(String(b.code))?'#ff9f43':b.code==='ERROR'||b.code==='NONE'||b.code==='SESSION_START'?'#9fb3cc':'#ffd966';
   const fmt=v=>Number.isFinite(Number(v))?(Number(v)<1?Number(v).toPrecision(7):Number(v).toFixed(6)):'—';
   return `<div class="recBox" style="margin-top:10px;border-left:4px solid ${tone};background:rgba(255,255,255,.035)">
-    <div style="font-size:16px;font-weight:950">📦 BOX BASE EVIDENCE SCORE — ${b.confidence||0}/100</div>
-    <div style="font-size:18px;font-weight:950;color:${tone};margin-top:3px">${mspEscape(b.state||'⚪ UNKNOWN')}</div>
-    <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(255,255,255,.12);border-radius:8px;background:rgba(0,0,0,.12)">
-      <div><strong>📦 Box Price Range</strong></div>
-      <div style="margin-top:5px">🔺 <strong>Highest:</strong> ${fmt(box.high)}</div>
-      <div style="margin-top:3px">🔻 <strong>Lowest:</strong> ${fmt(box.low)}</div>
-      <div style="margin-top:3px">↕️ <strong>Total range:</strong> ${fmt(Number(box.high)-Number(box.low))} • ${Number.isFinite(Number(box.rangePct))?Number(box.rangePct).toFixed(2):'—'}%</div>
-      <div class="small" style="margin-top:3px;color:var(--muted)">${box.candles||'—'} completed 15m candles inside the detected box • Session ${box.sessionLabel||'—'} • 08:00–08:00</div>
-    </div>
+    <div style="font-size:16px;font-weight:950">📦 15M BOX BASE — EVIDENCE SCORE ${b.confidence||0}/100</div>
+    <div style="font-size:17px;font-weight:950;color:${tone};margin-top:3px">${mspEscape(b.state||'⚪ UNKNOWN')}</div>
+    <div style="margin-top:7px"><strong>Box High:</strong> ${fmt(box.high)} • <strong>Box Low:</strong> ${fmt(box.low)} • <strong>Range:</strong> ${Number.isFinite(Number(box.rangePct))?Number(box.rangePct).toFixed(2)+'%':'—'}</div>
+    <div class="small" style="margin-top:3px;color:var(--muted)">${box.candles||0} completed 15M candles • Philippine session ${box.sessionLabel||'—'} • 08:00–08:00</div>
     <div style="margin-top:5px"><strong>Boundary tests:</strong> Resistance ${box.highTouches||0} • Support ${box.lowTouches||0} • Containment ${Number.isFinite(Number(box.containmentPct))?Number(box.containmentPct).toFixed(0):'—'}% • Contraction ${Number.isFinite(Number(box.contractionPct))?Number(box.contractionPct).toFixed(0):'—'}%</div>
-    <div style="margin-top:5px"><strong>Inside-box structure:</strong> HH ${st.hh||0} • HL ${st.hl||0} • LH ${st.lh||0} • LL ${st.ll||0}</div>
-    <div style="margin-top:5px"><strong>EMA context:</strong> ${m.emaBull?'🟢 EMA14 > EMA21 > EMA50':m.emaTurning?'🟡 EMA turning / transitioning':'⚪ Mixed'} • Accumulation ${Number.isFinite(Number(m.accumulationConfidence))?Math.round(Number(m.accumulationConfidence)):'—'}%</div>
-    <div style="margin-top:5px"><strong>Breakout:</strong> ${br.detected?'⚠️ Close outside box detected':'⏳ Not detected'}${br.detected?` • ${br.time?new Date(Number(br.time)).toLocaleString():'time unavailable'} • Volume ×${Number(br.volumeRatio||0).toFixed(2)} (${br.volumeConfirmed?'stronger':'not elevated'}) • RSI14 ${Number.isFinite(Number(br.rsi14))?Number(br.rsi14).toFixed(1):'—'} (${br.rsiAligned?'directional momentum aligned':'momentum not aligned'}) • Subsequent closes held ${Number(br.holdBars||0)} • Acceptance ${br.held?'Confirmed':'Developing'} • Retest ${br.retest?'Seen':'Not seen'}`:''}</div>
-    <div style="margin-top:5px"><strong>Expansion:</strong> ${br.detected?`${Number(ex.pct||0).toFixed(2)}% ${br.direction==='DOWN'?'below Box Low':'beyond Box High'} • ${Number(ex.multiple||0).toFixed(2)}× box range`:'Awaiting breakout'}</div>
-    <div style="margin-top:7px"><strong>🎯 Next check:</strong> ${mspEscape(b.trigger||'Wait for structural confirmation.')}</div>
-    <div class="small" style="margin-top:7px"><strong>Evidence:</strong> ${(b.reasons||[]).join(' • ')||'No box evidence available.'}</div>
-    <div class="small" style="margin-top:6px;color:var(--muted)">Evidence score is a weighted checklist, not a probability or guarantee. A breakout close is only developing until at least two subsequent completed 15m closes hold outside the same box. Volume and retest are additional confirmation evidence.</div>
+    <div style="margin-top:5px"><strong>Structure:</strong> HH ${st.hh||0} • HL ${st.hl||0} • LH ${st.lh||0} • LL ${st.ll||0}</div>
+    <div style="margin-top:5px"><strong>Breakout:</strong> ${br.detected?(br.direction==='UP'?'UP':'DOWN')+' • '+(br.held?'accepted':'developing')+' • '+(br.holdBars||0)+' subsequent completed closes':'Not detected'} • Volume ×${Number(br.volumeRatio||0).toFixed(2)} • Retest ${br.retest?'seen':'not seen'}</div>
+    <div style="margin-top:5px"><strong>Expansion:</strong> ${br.detected?`${Number(ex.pct||0).toFixed(2)}% • ${Number(ex.multiple||0).toFixed(2)}× box range`:'Awaiting breakout'}</div>
+    <div style="margin-top:6px"><strong>Next check:</strong> ${mspEscape(b.trigger||'Wait for structural confirmation.')}</div>
+    <div class="small" style="margin-top:6px;color:var(--muted)">This score is a weighted evidence checklist, not a probability or guarantee. The 15M box is independent from every higher-timeframe box.</div>
   </div>`;
 }
 window.renderBoxBaseFound=renderBoxBaseFound;
@@ -11072,7 +11089,7 @@ function renderCards(results){
 
         ${renderUnifiedMarketCycle(r)}
         ${renderBoxBaseFound(r)}
-        ${renderBoxBaseCycleConfirmation(r, r.unifiedMarketCycle||calculateUnifiedMarketCycle(r), r.unifiedMarketCycle4h)}
+        ${renderBoxBaseCycleConfirmation(r)}
 
         <!-- PRIMARY COIN CARD: top / HVD warning stack is visible without opening details. -->
         <div class="primaryDecisionEvidence" style="margin-top:11px">
