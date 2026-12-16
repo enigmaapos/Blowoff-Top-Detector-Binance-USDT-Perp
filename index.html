@@ -10763,12 +10763,23 @@ function calculateBoxBaseFoundUncached(item,timeframe='15m'){
       trigger=`Neutral consolidation: wait for a completed ${timeframeLabel} close above ${best.hi.toPrecision(8)} or below ${best.lo.toPrecision(8)}.`;
     }
 
+    // Record the exact completed candle that supplied each detected box
+    // extreme. OHLC data identifies the candle, not the intrabar second.
+    const highOffset=H.slice(best.start,best.end+1).findIndex(v=>v===best.hi);
+    const lowOffset=L.slice(best.start,best.end+1).findIndex(v=>v===best.lo);
+    const highBarIndex=highOffset>=0?best.start+highOffset:-1;
+    const lowBarIndex=lowOffset>=0?best.start+lowOffset:-1;
+    const highBar=highBarIndex>=0?sessionBars[highBarIndex]:null;
+    const lowBar=lowBarIndex>=0?sessionBars[lowBarIndex]:null;
+
     const confidence=Math.max(10,Math.min(98,Math.round(score)));
     return {
       state,code,score:confidence,confidence,
       reasons:reasons.slice(0,10),trigger,timeframe:tf,
       box:{
         high:best.hi,low:best.lo,rangePct:best.rangePct,candles:best.len,
+        highCandle:{index:highBarIndex,openTime:highBar?Number(highBar[0]):null,closeTime:highBar?Number(highBar[6]):null},
+        lowCandle:{index:lowBarIndex,openTime:lowBar?Number(lowBar[0]):null,closeTime:lowBar?Number(lowBar[6]):null},
         startIndex:best.start,endIndex:best.end,highTouches:best.highTouches,lowTouches:best.lowTouches,
         containmentPct:best.containment*100,contractionPct:best.contraction*100,relativeSD:best.relSD,
         sessionStart,sessionEnd,sessionLabel,sessionCandles:completed,timeframe:tf
@@ -10864,6 +10875,10 @@ function renderBoxBaseCycleConfirmation(r){
     const label=tf.toUpperCase();
     const tone=/EXPANSION_CONFIRMED|BREAKOUT_CONFIRMED|BREAKDOWN_CONFIRMED/.test(String(b.code))?'#2dd4bf':/DEVELOPING|WATCH/.test(String(b.code))?'#ff9f43':b.code==='ERROR'||b.code==='NONE'||b.code==='SESSION_START'?'#9fb3cc':'#ffd966';
     const priceFmt=v=>Number.isFinite(Number(v))?(Number(v)<1?Number(v).toPrecision(7):Number(v).toFixed(6)):'—';
+    const timeFmt=ts=>Number.isFinite(Number(ts))&&Number(ts)>0
+      ?new Intl.DateTimeFormat('en-PH',{timeZone:'Asia/Manila',year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(Number(ts)))
+      :'—';
+    const highCandle=box.highCandle||{},lowCandle=box.lowCandle||{};
     // Use the already-refreshed ticker price shared by the coin result. Do not
     // issue one price request per timeframe. Fall back to the latest available
     // timeframe candle close only when no current ticker value is available.
@@ -10891,6 +10906,12 @@ function renderBoxBaseCycleConfirmation(r){
         </div>
       </div>
       <div class="small" style="margin-top:7px">Box High ${priceFmt(box.high)} • Box Low ${priceFmt(box.low)} • Range ${Number.isFinite(Number(box.rangePct))?Number(box.rangePct).toFixed(2)+'%':'—'} • ${box.candles||0} candles</div>
+      <div style="margin-top:7px;padding:8px 9px;border-radius:8px;background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.07)">
+        <div class="small" style="font-weight:900;color:var(--muted)">BOX EXTREME CANDLE TIMES • PHILIPPINE TIME</div>
+        <div class="small" style="margin-top:5px"><strong style="color:#ffcf70">HIGH ${priceFmt(box.high)}:</strong> ${timeFmt(highCandle.openTime)}${Number(highCandle.closeTime)>0?' – candle closes '+timeFmt(highCandle.closeTime):''}</div>
+        <div class="small" style="margin-top:4px"><strong style="color:#7edcff">LOW ${priceFmt(box.low)}:</strong> ${timeFmt(lowCandle.openTime)}${Number(lowCandle.closeTime)>0?' – candle closes '+timeFmt(lowCandle.closeTime):''}</div>
+        <div class="small" style="margin-top:5px;color:var(--muted)">Times identify the candle containing the wick extreme. OHLC candle data does not reveal the exact second the high or low occurred inside that candle.</div>
+      </div>
       <div class="small" style="margin-top:4px">Breakout ${br.detected?(br.direction==='UP'?'UP':'DOWN')+' • '+(br.held?'accepted':'developing')+' • '+(br.holdBars||0)+' subsequent closes':'not detected'} • Retest ${br.retest?'seen':'not seen'}</div>
       <div class="small" style="margin-top:4px">${(b.reasons||[]).slice(0,5).map(mspEscape).join(' • ')||'Waiting for sufficient consolidation evidence.'}</div>
       <div class="small" style="margin-top:5px;color:var(--muted)">${tf==='15m'?'Uses the current Philippine 08:00–08:00 session.':'Uses its own rolling window of up to 60 completed candles.'} Breakout requires a completed candle and at least two subsequent completed closes beyond the same box.</div>
