@@ -10864,10 +10864,32 @@ function renderBoxBaseCycleConfirmation(r){
     const label=tf.toUpperCase();
     const tone=/EXPANSION_CONFIRMED|BREAKOUT_CONFIRMED|BREAKDOWN_CONFIRMED/.test(String(b.code))?'#2dd4bf':/DEVELOPING|WATCH/.test(String(b.code))?'#ff9f43':b.code==='ERROR'||b.code==='NONE'||b.code==='SESSION_START'?'#9fb3cc':'#ffd966';
     const priceFmt=v=>Number.isFinite(Number(v))?(Number(v)<1?Number(v).toPrecision(7):Number(v).toFixed(6)):'—';
+    // Use the already-refreshed ticker price shared by the coin result. Do not
+    // issue one price request per timeframe. Fall back to the latest available
+    // timeframe candle close only when no current ticker value is available.
+    const livePrice=Number(r?.livePrice||r?.closeNow);
+    const latestBarClose=Number(getBoxBaseBars(r||{},tf).at(-1)?.[4]);
+    const recentPrice=Number.isFinite(livePrice)&&livePrice>0?livePrice:
+      (Number.isFinite(latestBarClose)&&latestBarClose>0?latestBarClose:NaN);
+    const priceSource=Number.isFinite(livePrice)&&livePrice>0?'Current ticker price':'Latest available candle close';
+    const hasBox=Number.isFinite(Number(box.high))&&Number.isFinite(Number(box.low))&&Number(box.high)>Number(box.low);
+    const priceLocation=!Number.isFinite(recentPrice)||!hasBox?'UNAVAILABLE':
+      recentPrice<Number(box.low)?'BELOW BOX LOW':
+      recentPrice>Number(box.high)?'ABOVE BOX HIGH':'INSIDE BOX';
+    const locationTone=priceLocation==='BELOW BOX LOW'?'#ff7b7b':
+      priceLocation==='ABOVE BOX HIGH'?'#2dd4bf':
+      priceLocation==='INSIDE BOX'?'#ffcf70':'#9fb3cc';
     return `<details style="margin-top:7px;padding:8px 10px;border:1px solid rgba(255,255,255,.09);border-radius:9px;background:rgba(255,255,255,.018)">
       <summary style="cursor:pointer;font-weight:900;display:flex;justify-content:space-between;gap:8px;align-items:center">
         <span>${label} • ${b.confidence||0}/100</span><span style="color:${tone};text-align:right">${mspEscape(b.state||'UNAVAILABLE')}</span>
       </summary>
+      <div style="margin-top:7px;padding:8px 9px;border-radius:8px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07)">
+        <div class="small" style="color:var(--muted)">RECENT PRICE • ${priceSource}</div>
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;margin-top:3px">
+          <strong style="font-size:14px">${priceFmt(recentPrice)}</strong>
+          <strong style="font-size:11px;color:${locationTone}">${priceLocation}</strong>
+        </div>
+      </div>
       <div class="small" style="margin-top:7px">Box High ${priceFmt(box.high)} • Box Low ${priceFmt(box.low)} • Range ${Number.isFinite(Number(box.rangePct))?Number(box.rangePct).toFixed(2)+'%':'—'} • ${box.candles||0} candles</div>
       <div class="small" style="margin-top:4px">Breakout ${br.detected?(br.direction==='UP'?'UP':'DOWN')+' • '+(br.held?'accepted':'developing')+' • '+(br.holdBars||0)+' subsequent closes':'not detected'} • Retest ${br.retest?'seen':'not seen'}</div>
       <div class="small" style="margin-top:4px">${(b.reasons||[]).slice(0,5).map(mspEscape).join(' • ')||'Waiting for sufficient consolidation evidence.'}</div>
